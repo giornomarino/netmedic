@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NetMedic</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar" style="--wails-draggable: drag;">
+      <div class="brand">
+        <img class="brand-logo" src="logo.png" alt="" draggable="false" />
+        <h1>NetMedic</h1>
+        <button type="button" class="env-meta" id="envMeta" title="点击检查更新" style="--wails-draggable: no-drag;"></button>
+      </div>
+
+      <div class="top-actions" style="--wails-draggable: no-drag;">
+        <button class="icon-btn" id="btnTheme" title="切换深浅色" aria-label="切换主题">
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+        <button class="icon-btn" id="btnCopyReport" title="复制诊断报告" aria-label="复制报告" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        </button>
+        <button class="icon-btn" id="btnExportReport" title="导出诊断报告" aria-label="导出报告" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        </button>
+        <span class="divider"></span>
+        <button class="btn btn-primary" id="btnScan">
+          <svg class="spin-target" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+          <span id="btnScanText">全面体检</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="content">
+      <section class="update-banner" id="updateBanner" hidden>
+        <div class="update-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><polyline points="5 12 12 5 19 12"/></svg>
+        </div>
+        <div class="update-info">
+          <strong id="updateTitle">发现新版本</strong>
+          <span id="updateDesc">点击下载最新客户端安装包</span>
+        </div>
+        <div class="update-actions">
+          <button type="button" class="btn btn-subtle btn-sm" id="btnUpdateNotes">查看说明</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btnUpdateDownload">下载更新</button>
+          <button type="button" class="icon-btn icon-btn-sm" id="btnUpdateDismiss" aria-label="忽略">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+      </section>
+
+      <section class="hero-card" id="heroCard" data-state="idle">
+        <div class="ring-wrap">
+          <svg class="ring-svg" viewBox="0 0 88 88">
+            <circle class="ring-bg" cx="44" cy="44" r="37" />
+            <circle class="ring-progress" id="ringProgress" cx="44" cy="44" r="37" />
+          </svg>
+          <div class="ring-center">
+            <span class="score-value" id="scoreValue">--</span>
+            <span class="score-label">健康分</span>
+          </div>
+        </div>
+
+        <div class="hero-info">
+          <div class="hero-top">
+            <h2 id="heroTitle">正在准备诊断</h2>
+            <span class="badge badge-neutral" id="adminBadge">权限检查中</span>
+          </div>
+          <p class="hero-desc" id="heroDesc">自动排查系统代理、虚拟网卡与路由、DNS 及直连连通性。</p>
+          <div class="stats-row" id="statsBar" hidden>
+            <span class="metric metric-error"><i class="dot"></i><strong id="statError">0</strong> 错误</span>
+            <span class="metric metric-warn"><i class="dot"></i><strong id="statWarn">0</strong> 警告</span>
+            <span class="metric metric-ok"><i class="dot"></i><strong id="statOK">0</strong> 正常</span>
+            <span class="metric-time" id="scanTime"></span>
+          </div>
+        </div>
+
+        <button class="btn btn-danger btn-lg" id="btnFixAll" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          <span>一键修复</span>
+        </button>
+      </section>
+
+      <nav class="segmented" id="categoryTabs" role="tablist">
+        <button class="seg-btn active" data-cat="all">全部</button>
+        <button class="seg-btn" data-cat="proxy">系统代理</button>
+        <button class="seg-btn" data-cat="adapter">虚拟网卡与路由</button>
+        <button class="seg-btn" data-cat="dns">DNS 与网络栈</button>
+        <button class="seg-btn" data-cat="connectivity">连通性</button>
+      </nav>
+
+      <section id="itemsList">
+        <div class="items-group">
+          <div class="empty-state">
+            <div class="spinner"></div>
+            <p>正在检测当前网络环境…</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="log-section" id="logSection">
+        <div class="log-bar">
+          <button type="button" class="log-toggle" id="btnToggleLog" aria-expanded="false">
+            <svg class="log-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+            <span>日志</span>
+            <span class="log-count" id="logCount">0</span>
+          </button>
+          <div class="log-actions">
+            <button type="button" class="icon-btn icon-btn-sm" id="btnCopyLog" title="复制日志" aria-label="复制日志">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            </button>
+            <button type="button" class="icon-btn icon-btn-sm icon-btn-danger" id="btnClearLog" title="删除日志" aria-label="删除日志">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="log-panel" id="logPanel">
+          <div class="log-content" id="logContent"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Confirm dialog -->
+  <div class="dialog-backdrop" id="confirmDialog" hidden>
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+      <h3 id="confirmTitle">删除全部日志？</h3>
+      <p id="confirmMessage">此操作会清空所有已保存的运行与修复记录，且无法恢复。</p>
+      <div class="dialog-actions">
+        <button class="btn btn-subtle" id="confirmCancel">取消</button>
+        <button class="btn btn-danger" id="confirmOk">删除</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toastContainer"></div>
+  <script src="app.js"></script>
+</body>
+</html>

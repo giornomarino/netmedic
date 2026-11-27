@@ -1,0 +1,122 @@
+package netdiag
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+type mockDriver struct {
+	proxy        *ProxyState
+	adapterRoute *AdapterRouteState
+	dns          *DNSState
+	cleared      bool
+	fixedRoutes  bool
+	fixedDNS     bool
+}
+
+func (m *mockDriver) IsAdmin() bool         { return true }
+func (m *mockDriver) HostsFilePath() string { return "/etc/hosts" }
+func (m *mockDriver) GetSystemProxy() (*ProxyState, error) {
+	return m.proxy, nil
+}
+func (m *mockDriver) ClearSystemProxy() (*FixResult, error) {
+	m.cleared = true
+	return &FixResult{FixID: "clear_system_proxy", Success: true, Message: "cleared"}, nil
+}
+func (m *mockDriver) GetAdaptersAndRoutes() (*AdapterRouteState, error) {
+	return m.adapterRoute, nil
+}
+func (m *mockDriver) FixRoutesAndAdapters(fixID string) (*FixResult, error) {
+	m.fixedRoutes = true
+	return &FixResult{FixID: fixID, Success: true, Message: "routes cleaned"}, nil
+}
+func (m *mockDriver) GetDNSState() (*DNSState, error) {
+	return m.dns, nil
+}
+func (m *mockDriver) FixDNSAndStack(fixID string) (*FixResult, error) {
+	m.fixedDNS = true
+	return &FixResult{FixID: fixID, Success: true, Message: "dns fixed"}, nil
+}
+
+func TestEvaluateDeadProxyAndFixAll(t *testing.T) {
+	drv := &mockDriver{
+		proxy: &ProxyState{
+			Endpoints: []ProxyEndpoint{
+				{Service: "Wi-Fi", Protocol: "HTTP", Host: "127.0.0.1", Port: 7890, Enabled: true, Alive: false, ProbeErr: "connection refused"},
+			},
+			EnvProxies: map[string]string{},
+		},
+		adapterRoute: &AdapterRouteState{
+			AnomalousRoutes: []RouteEntry{
+				{Destination: "198.18.0.0/15", Gateway: "utun3", Interface: "utun3", Suspicious: true, Reason: "Fake-IP"},
+			},
+		},
+		dns: &DNSState{
+			Servers:           []string{"198.18.0.2"},
+			SuspiciousServers: []string{"198.18.0.2"},
+			ResolveOK:         false,
+			ResolveErr:        "i/o timeout",
+		},
+	}
+
+	eng := NewEngineWithDriver(drv)
+	report := eng.RunDiagnosis()
+
+	if report.Stats.Error < 2 {
+		t.Fatalf("expected at least 2 errors (dead proxy + dns failure), got %d", report.Stats.Error)
+	}
+	if report.HealthScore >= 70 {
+		t.Fatalf("expected low health score for broken proxy+dns, got %d", report.HealthScore)
+	}
+
+	results := eng.FixAllSafe(report)
+	if len(results) < 3 {
+		t.Fatalf("expected at least 3 fix results, got %d", len(results))
+	}
+	if !drv.cleared || !drv.fixedRoutes || !drv.fixedDNS {
+		t.Fatalf("expected all safe fixes to run: cleared=%v routes=%v dns=%v", drv.cleared, drv.fixedRoutes, drv.fixedDNS)
+	}
+
+	md := FormatReportMarkdown(report)
+	if !strings.Contains(md, "NetMedic 网络代理诊断报告") || !strings.Contains(md, "127.0.0.1:7890") {
+		t.Fatalf("markdown report missing expected diagnostic details")
+	}
+}
+
+func TestInspectHostsFile(t *testing.T) {
+	tmp := t.TempDir()
+	hostsPath := filepath.Join(tmp, "hosts")
+	content := `
+127.0.0.1 localhost
+198.18.0.5 example.com
+1.2.3.4 github.com
+`
+	if err := os.WriteFile(hostsPath, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	count, warnings := inspectHostsFile(hostsPath)
+	if count != 2 {
+		t.Fatalf("expected 2 custom entries, got %d", count)
+	}
+	if len(warnings) != 2 {
+		t.Fatalf("expected 2 warnings (Fake-IP + github.com hijack), got %d: %v", len(warnings), warnings)
+	}
+}
+
+func TestIsSuspiciousDNS(t *testing.T) {
+	cases := map[string]bool{
+		"127.0.0.1":  true,
+		"198.18.0.2": true,
+		"198.19.1.1": true,
+		"223.5.5.5":  false,
+		"8.8.8.8":    false,
+	}
+	for ip, want := range cases {
+		if got := isSuspiciousDNS(ip); got != want {
+			t.Errorf("isSuspiciousDNS(%q) = %v, want %v", ip, got, want)
+		}
+	}
+}

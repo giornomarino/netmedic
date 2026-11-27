@@ -1,0 +1,19 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "NetMedic",
+  "outputfilename": "NetMedic",
+  "frontend:install": "",
+  "frontend:build": "",
+  "frontend:dev:watcher": "",
+  "frontend:dev:serverUrl": "",
+  "author": {
+    "name": "NetMedic"
+  },
+  "info": {
+    "companyName": "NetMedic",
+    "productName": "NetMedic 网络代理急救箱",
+    "productVersion": "1.0.0",
+    "copyright": "MIT License",
+    "comments": "跨平台代理与虚拟网卡网络诊断修复工具"
+  }
+}
