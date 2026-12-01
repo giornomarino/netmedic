@@ -24,6 +24,7 @@ func TestIsNewerVersion(t *testing.T) {
 func TestPickAssetURL(t *testing.T) {
 	assets := []ghAsset{
 		{Name: "NetMedic-macOS.zip", BrowserDownloadURL: "https://example.com/mac.zip"},
+		{Name: "NetMedic-Windows-amd64-Setup.exe", BrowserDownloadURL: "https://example.com/win-setup.exe"},
 		{Name: "NetMedic.exe", BrowserDownloadURL: "https://example.com/win.exe"},
 	}
 	if got := pickAssetURL(assets, "darwin", "https://fallback"); got != "https://example.com/mac.zip" {

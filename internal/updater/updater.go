@@ -145,9 +145,17 @@ func pickAssetURL(assets []ghAsset, goos, fallback string) string {
 		}
 		return fallback
 	}
-	for _, a := range assets {
-		lower := strings.ToLower(a.Name)
-		if goos == "windows" && strings.HasSuffix(lower, ".exe") {
+	if goos == "windows" {
+		// Prefer the standalone portable NetMedic.exe for in-place replacement;
+		// skip NSIS Setup/Installer executables.
+		for _, a := range assets {
+			lower := strings.ToLower(a.Name)
+			if !strings.HasSuffix(lower, ".exe") {
+				continue
+			}
+			if strings.Contains(lower, "setup") || strings.Contains(lower, "installer") {
+				continue
+			}
 			return a.BrowserDownloadURL
 		}
 	}

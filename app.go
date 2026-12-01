@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	appVersion = "67.1.5"
+	appVersion = "67.1.6"
 	githubRepo = "giornomarino/netmedic"
 )
 
