@@ -203,7 +203,9 @@ public class WinInet {
 }
 
 func (w *windowsDriver) GetAdaptersAndRoutes() (*AdapterRouteState, error) {
-	state := &AdapterRouteState{}
+	state := &AdapterRouteState{
+		ActiveProxyProcesses: detectActiveProxyProcesses(),
+	}
 
 	// 1. Inspect network adapters via PowerShell
 	psAdapters := `Get-NetAdapter | Select-Object Name,InterfaceDescription,Status | Format-Table -HideTableHeaders -AutoSize`

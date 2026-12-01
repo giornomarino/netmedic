@@ -120,11 +120,12 @@ type RouteEntry struct {
 
 // AdapterRouteState holds virtual adapter and routing table findings.
 type AdapterRouteState struct {
-	VirtualAdapters []VirtualAdapter `json:"virtualAdapters"`
-	DefaultRoutes   []RouteEntry     `json:"defaultRoutes"`
-	AnomalousRoutes []RouteEntry     `json:"anomalousRoutes"`
-	RawRoutes       string           `json:"rawRoutes"`
-	RawAdapters     string           `json:"rawAdapters"`
+	VirtualAdapters      []VirtualAdapter `json:"virtualAdapters"`
+	DefaultRoutes        []RouteEntry     `json:"defaultRoutes"`
+	AnomalousRoutes      []RouteEntry     `json:"anomalousRoutes"`
+	ActiveProxyProcesses []string         `json:"activeProxyProcesses,omitempty"`
+	RawRoutes            string           `json:"rawRoutes"`
+	RawAdapters          string           `json:"rawAdapters"`
 }
 
 // DNSState holds system DNS servers and hosts file diagnostics.

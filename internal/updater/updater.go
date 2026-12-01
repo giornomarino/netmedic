@@ -3,7 +3,11 @@ package updater
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -137,4 +141,157 @@ func pickAssetURL(assets []ghAsset, goos, fallback string) string {
 		}
 	}
 	return fallback
+}
+
+// InstallUpdate downloads the release asset and schedules an in-place replacement + relaunch.
+// Caller should quit the running application immediately after this returns nil.
+func InstallUpdate(downloadURL string) error {
+	downloadURL = strings.TrimSpace(downloadURL)
+	if downloadURL == "" {
+		return fmt.Errorf("未找到当前平台的安装包下载地址")
+	}
+	if !strings.HasPrefix(downloadURL, "https://") {
+		return fmt.Errorf("不支持的下载地址: %s", downloadURL)
+	}
+
+	tmpDir, err := os.MkdirTemp("", "netmedic-update-*")
+	if err != nil {
+		return fmt.Errorf("无法创建临时目录: %w", err)
+	}
+
+	client := &http.Client{Timeout: 120 * time.Second}
+	req, err := http.NewRequest(http.MethodGet, downloadURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "NetMedic-Updater")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("下载更新失败: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("下载更新失败，服务器返回 HTTP %d", resp.StatusCode)
+	}
+
+	fileName := filepath.Base(resp.Request.URL.Path)
+	if fileName == "" || fileName == "." || fileName == "/" {
+		if runtime.GOOS == "windows" {
+			fileName = "NetMedic.exe"
+		} else {
+			fileName = "NetMedic-update.zip"
+		}
+	}
+	archivePath := filepath.Join(tmpDir, fileName)
+	out, err := os.Create(archivePath)
+	if err != nil {
+		return fmt.Errorf("无法写入安装包: %w", err)
+	}
+	if _, err := io.Copy(out, resp.Body); err != nil {
+		out.Close()
+		return fmt.Errorf("保存安装包失败: %w", err)
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+
+	switch runtime.GOOS {
+	case "darwin":
+		return applyDarwinUpdate(archivePath, tmpDir)
+	case "windows":
+		return applyWindowsUpdate(archivePath)
+	default:
+		return fmt.Errorf("当前平台（%s）暂不支持自动替换，请手动下载安装", runtime.GOOS)
+	}
+}
+
+func currentMacAppBundle() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	dir := filepath.Dir(exe)
+	for dir != "/" && dir != "." {
+		if strings.HasSuffix(dir, ".app") {
+			return dir
+		}
+		dir = filepath.Dir(dir)
+	}
+	return ""
+}
+
+func applyDarwinUpdate(archivePath, tmpDir string) error {
+	appBundle := currentMacAppBundle()
+	if appBundle == "" {
+		return fmt.Errorf("当前为开发运行模式，已下载安装包到 %s，请手动打开安装", archivePath)
+	}
+
+	extractDir := filepath.Join(tmpDir, "extracted")
+	if err := os.MkdirAll(extractDir, 0755); err != nil {
+		return err
+	}
+	if strings.HasSuffix(strings.ToLower(archivePath), ".zip") {
+		if out, err := exec.Command("ditto", "-xk", archivePath, extractDir).CombinedOutput(); err != nil {
+			return fmt.Errorf("解压更新包失败: %s", strings.TrimSpace(string(out)))
+		}
+	} else {
+		return fmt.Errorf("暂不支持自动安装此格式（%s），请前往发布页手动安装", filepath.Base(archivePath))
+	}
+
+	var newApp string
+	_ = filepath.Walk(extractDir, func(path string, info os.FileInfo, err error) error {
+		if err == nil && info.IsDir() && strings.HasSuffix(info.Name(), ".app") {
+			newApp = path
+			return filepath.SkipDir
+		}
+		return nil
+	})
+	if newApp == "" {
+		return fmt.Errorf("更新包中未找到 NetMedic.app")
+	}
+
+	pid := os.Getpid()
+	backupApp := appBundle + ".old"
+	script := fmt.Sprintf(`
+while kill -0 %d 2>/dev/null; do sleep 0.2; done
+rm -rf %q
+mv %q %q || exit 1
+if mv %q %q; then
+  rm -rf %q
+else
+  mv %q %q
+  exit 1
+fi
+xattr -dr com.apple.quarantine %q 2>/dev/null || true
+open %q
+rm -rf %q
+`, pid, backupApp, appBundle, backupApp, newApp, appBundle, backupApp, backupApp, appBundle, appBundle, appBundle, tmpDir)
+
+	cmd := exec.Command("/bin/sh", "-c", script)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("无法启动更新安装脚本: %w", err)
+	}
+	return nil
+}
+
+func applyWindowsUpdate(newExePath string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("无法定位当前程序路径: %w", err)
+	}
+	backupExe := exe + ".old"
+	script := fmt.Sprintf(
+		`ping 127.0.0.1 -n 2 >nul & del /f /q "%s" >nul 2>&1 & move /y "%s" "%s" >nul & move /y "%s" "%s" >nul & start "" "%s" & del /f /q "%s" >nul 2>&1`,
+		backupExe, exe, backupExe, newExePath, exe, exe, backupExe,
+	)
+	cmd := exec.Command("cmd", "/C", script)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("无法启动更新脚本: %w", err)
+	}
+	return nil
 }

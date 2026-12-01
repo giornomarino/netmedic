@@ -221,7 +221,9 @@ func (d *darwinDriver) runElevatedClearProxy(services []string) error {
 }
 
 func (d *darwinDriver) GetAdaptersAndRoutes() (*AdapterRouteState, error) {
-	state := &AdapterRouteState{}
+	state := &AdapterRouteState{
+		ActiveProxyProcesses: detectActiveProxyProcesses(),
+	}
 
 	// 1. Inspect interfaces via Go net.Interfaces + ifconfig
 	if ifaces, err := net.Interfaces(); err == nil {

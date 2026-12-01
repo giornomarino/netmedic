@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	appVersion = "1.0.0"
+	appVersion = "67.1.5"
 	githubRepo = "giornomarino/netmedic"
 )
 
@@ -56,6 +56,28 @@ func (a *App) GetAppInfo() AppInfo {
 // CheckForUpdate checks GitHub Releases for a newer version of NetMedic.
 func (a *App) CheckForUpdate() (*updater.UpdateInfo, error) {
 	return updater.CheckGitHubRelease(githubRepo, appVersion)
+}
+
+// InstallUpdate downloads and installs the latest release, then restarts NetMedic.
+func (a *App) InstallUpdate(downloadURL string) error {
+	if downloadURL == "" {
+		info, err := updater.CheckGitHubRelease(githubRepo, appVersion)
+		if err != nil {
+			return err
+		}
+		if !info.HasUpdate {
+			return fmt.Errorf("当前已是最新版本 v%s", info.CurrentVersion)
+		}
+		downloadURL = info.DownloadURL
+	}
+	if err := updater.InstallUpdate(downloadURL); err != nil {
+		return err
+	}
+	go func() {
+		time.Sleep(250 * time.Millisecond)
+		wailsRuntime.Quit(a.ctx)
+	}()
+	return nil
 }
 
 // OpenURL opens a URL in the system's default browser.

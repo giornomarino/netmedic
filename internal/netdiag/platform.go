@@ -5,6 +5,9 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
 	"time"
 )
@@ -91,4 +94,78 @@ func isVirtualAdapterKeyword(text string) (bool, string) {
 		}
 	}
 	return false, ""
+}
+
+// detectActiveProxyProcesses returns deduplicated names of running proxy/VPN core processes.
+func detectActiveProxyProcesses() []string {
+	var raw string
+	var err error
+	if runtime.GOOS == "windows" {
+		raw, err = runCmd(3*time.Second, "tasklist", "/FO", "CSV", "/NH")
+	} else {
+		raw, err = runCmd(3*time.Second, "ps", "-A", "-o", "comm=")
+	}
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	return parseProxyProcesses(raw, runtime.GOOS == "windows")
+}
+
+func parseProxyProcesses(raw string, isWindows bool) []string {
+	known := []string{
+		"mihomo",
+		"clash-meta",
+		"clash-verge",
+		"verge-mihomo",
+		"clash",
+		"sing-box",
+		"singbox",
+		"xray",
+		"v2ray",
+		"surge",
+		"flclash",
+		"hiddify",
+		"nekobox",
+		"nekoray",
+		"ss-local",
+		"shadowsocks",
+		"trojan",
+		"wireguard",
+		"tailscaled",
+		"openvpn",
+	}
+	seen := map[string]struct{}{}
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var proc string
+		if isWindows {
+			if idx := strings.Index(line, ","); idx > 0 {
+				proc = strings.Trim(line[:idx], "\" ")
+			}
+		} else {
+			proc = filepath.Base(line)
+		}
+		lower := strings.ToLower(strings.TrimSuffix(proc, ".exe"))
+		if lower == "" || strings.Contains(lower, "netmedic") {
+			continue
+		}
+		for _, kw := range known {
+			if lower == kw || strings.Contains(lower, kw) {
+				seen[proc] = struct{}{}
+				break
+			}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	res := make([]string, 0, len(seen))
+	for name := range seen {
+		res = append(res, name)
+	}
+	sort.Strings(res)
+	return res
 }

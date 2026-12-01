@@ -163,6 +163,7 @@
     }
     try {
       const info = await api().GetAppInfo();
+      if (info.version) currentVersion = info.version;
       if (info.os === "darwin") document.body.classList.add("is-macos");
       const osName = info.os === "darwin" ? "macOS" : info.os === "windows" ? "Windows" : info.os;
       $("envMeta").textContent = `${osName} ${info.arch} · v${info.version}`;
@@ -174,25 +175,67 @@
   }
 
   let latestUpdate = null;
+  let currentVersion = "67.1.5";
+  let updateChecking = false;
+  let updateInstalling = false;
+  let updateError = "";
 
   async function checkForUpdates(silent = false) {
-    if (!api() || !api().CheckForUpdate) return;
+    if (!api() || !api().CheckForUpdate || updateChecking) return;
+    updateChecking = true;
+    updateError = "";
+    if (activeCategory === "update") renderItems();
     if (!silent) showToast("正在检查更新…");
     try {
       const info = await api().CheckForUpdate();
+      latestUpdate = info || null;
+      if (info && info.currentVersion) currentVersion = info.currentVersion;
       if (info && info.hasUpdate) {
-        latestUpdate = info;
         $("updateTitle").textContent = `发现新版本 v${info.latestVersion}`;
         const firstLine = (info.notes || "").split("\n").map((s) => s.replace(/^[#*\-\s]+/, "").trim()).find(Boolean);
-        $("updateDesc").textContent = firstLine || `当前版本 v${info.currentVersion}，点击下载最新版客户端`;
+        $("updateDesc").textContent = firstLine || `当前版本 v${info.currentVersion}，点击一键更新并重启`;
         $("updateBanner").hidden = false;
+        $("tabUpdateDot").hidden = false;
         appendLog(`检测到新版本 v${info.latestVersion}（当前 v${info.currentVersion}）`, "section");
-      } else if (!silent) {
-        const cur = (info && info.currentVersion) || "1.0.0";
-        showToast(`当前已是最新版本 v${cur}`, "success");
+      } else {
+        $("tabUpdateDot").hidden = true;
+        if (!silent) {
+          const cur = (info && info.currentVersion) || currentVersion;
+          showToast(`当前已是最新版本 v${cur}`, "success");
+        }
       }
     } catch (err) {
+      updateError = String(err || "检查更新失败，请检查网络连接");
       if (!silent) showToast("检查更新失败，请检查网络连接", "error");
+    } finally {
+      updateChecking = false;
+      if (activeCategory === "update") renderItems();
+    }
+  }
+
+  async function installUpdate() {
+    if (!api() || !api().InstallUpdate || updateInstalling) return;
+    updateInstalling = true;
+    updateError = "";
+    $("btnUpdateDownload").disabled = true;
+    $("btnUpdateDownload").textContent = "正在更新…";
+    if (activeCategory === "update") renderItems();
+    appendLog("开始下载并安装新版本…", "section");
+    showToast("正在下载更新包，完成后将自动重启…");
+    try {
+      const url = (latestUpdate && latestUpdate.downloadUrl) || "";
+      await api().InstallUpdate(url);
+      appendLog("更新包已就绪，正在重启 NetMedic…", "success");
+      showToast("更新完成，正在重启…", "success");
+    } catch (err) {
+      updateError = String(err || "自动更新失败");
+      appendLog(`自动更新失败：${updateError}`, "error");
+      showToast("自动更新失败，可前往发布页手动下载", "error");
+    } finally {
+      updateInstalling = false;
+      $("btnUpdateDownload").disabled = false;
+      $("btnUpdateDownload").textContent = "一键更新";
+      if (activeCategory === "update") renderItems();
     }
   }
 
@@ -296,12 +339,81 @@
     document.querySelectorAll(".seg-btn").forEach((t) => t.classList.toggle("active", t.dataset.cat === cat));
     $("logSection").hidden = cat !== "all";
     renderItems();
+    if (cat === "update" && !latestUpdate && !updateChecking) {
+      checkForUpdates(true);
+    }
+  }
+
+  function renderUpdatePanel() {
+    const group = el("div", "items-group");
+    const panel = el("div", "update-panel");
+
+    const head = el("div", "update-panel-head");
+    const left = el("div");
+    let title = `当前版本 v${currentVersion}`;
+    let sub = "点击「检查更新」获取 GitHub 最新版本。";
+    if (updateInstalling) {
+      title = "正在下载并安装更新…";
+      sub = "下载完成后将自动替换并重启 NetMedic，请稍候。";
+    } else if (updateChecking) {
+      title = "正在检查更新…";
+      sub = `当前版本 v${currentVersion}，正在连接 GitHub Releases…`;
+    } else if (latestUpdate && latestUpdate.hasUpdate) {
+      title = `发现新版本 v${latestUpdate.latestVersion}`;
+      sub = `当前版本 v${latestUpdate.currentVersion}，支持一键下载、自动替换并重启。`;
+    } else if (latestUpdate && !latestUpdate.hasUpdate) {
+      title = `已是最新版本 v${latestUpdate.currentVersion || currentVersion}`;
+      sub = "无需更新。";
+    } else if (updateError) {
+      title = `当前版本 v${currentVersion}`;
+      sub = `检查更新失败：${updateError}`;
+    }
+    left.appendChild(el("div", "update-panel-title", title));
+    left.appendChild(el("div", "update-panel-sub", sub));
+    head.appendChild(left);
+
+    const actions = el("div", "update-panel-actions");
+    const btnCheck = el("button", "btn btn-subtle btn-sm", updateChecking ? "检查中…" : "检查更新");
+    btnCheck.type = "button";
+    btnCheck.disabled = updateChecking || updateInstalling;
+    btnCheck.addEventListener("click", () => checkForUpdates(false));
+    actions.appendChild(btnCheck);
+
+    if (latestUpdate && latestUpdate.hasUpdate) {
+      const btnInstall = el("button", "btn btn-primary btn-sm", updateInstalling ? "正在更新…" : "一键更新并重启");
+      btnInstall.type = "button";
+      btnInstall.disabled = updateInstalling || updateChecking;
+      btnInstall.addEventListener("click", installUpdate);
+      actions.appendChild(btnInstall);
+    }
+
+    const releaseUrl = (latestUpdate && latestUpdate.releaseUrl) || "https://github.com/giornomarino/netmedic/releases/latest";
+    const btnOpen = el("button", "btn btn-subtle btn-sm", "打开发布页");
+    btnOpen.type = "button";
+    btnOpen.addEventListener("click", () => { if (api()) api().OpenURL(releaseUrl); });
+    actions.appendChild(btnOpen);
+
+    head.appendChild(actions);
+    panel.appendChild(head);
+
+    if (updateError) {
+      panel.appendChild(el("pre", "update-notes-box", updateError));
+    } else if (latestUpdate && latestUpdate.notes) {
+      panel.appendChild(el("pre", "update-notes-box", latestUpdate.notes));
+    }
+
+    group.appendChild(panel);
+    return group;
   }
 
   function renderItems() {
     closeHelpPopover();
     const host = $("itemsList");
     host.innerHTML = "";
+    if (activeCategory === "update") {
+      host.appendChild(renderUpdatePanel());
+      return;
+    }
     const items = (currentReport && currentReport.items) || [];
 
     if (items.length === 0) {
@@ -515,7 +627,7 @@
   $("btnClearLog").addEventListener("click", clearLogs);
   $("envMeta").addEventListener("click", () => checkForUpdates(false));
   $("btnUpdateDownload").addEventListener("click", () => {
-    if (latestUpdate && api()) api().OpenURL(latestUpdate.downloadUrl || latestUpdate.releaseUrl);
+    installUpdate();
   });
   $("btnUpdateNotes").addEventListener("click", () => {
     if (latestUpdate && api()) api().OpenURL(latestUpdate.releaseUrl);

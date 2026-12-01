@@ -120,3 +120,44 @@ func TestIsSuspiciousDNS(t *testing.T) {
 		}
 	}
 }
+
+func TestActiveProxyTunRoutesAreInfo(t *testing.T) {
+	ar := &AdapterRouteState{
+		ActiveProxyProcesses: []string{"mihomo"},
+		AnomalousRoutes: []RouteEntry{
+			{Destination: "128.0/1", Gateway: "198.18.0.1", Interface: "utun4", Suspicious: true, Reason: "TUN split route"},
+			{Destination: "198.18.0.1", Gateway: "198.18.0.1", Interface: "utun4", Suspicious: true, Reason: "Fake-IP route"},
+		},
+	}
+	conn := &ConnectivityState{DirectOK: true}
+	items := evaluateAdaptersAndRoutes(ar, conn)
+	var routeItem *CheckItem
+	for i := range items {
+		if items[i].ID == "route_table" {
+			routeItem = &items[i]
+			break
+		}
+	}
+	if routeItem == nil {
+		t.Fatal("expected route_table check item")
+	}
+	if routeItem.Status != SeverityInfo {
+		t.Fatalf("expected SeverityInfo when proxy core is active, got %s", routeItem.Status)
+	}
+	if routeItem.Fixable {
+		t.Fatalf("expected Fixable=false when proxy core is active")
+	}
+}
+
+func TestParseProxyProcesses(t *testing.T) {
+	macOut := "/usr/libexec/mihomo\n/Applications/NetMedic.app/Contents/MacOS/NetMedic\n/bin/zsh\n"
+	got := parseProxyProcesses(macOut, false)
+	if len(got) != 1 || got[0] != "mihomo" {
+		t.Fatalf("unexpected mac proxy processes: %v", got)
+	}
+	winOut := "\"mihomo.exe\",\"1234\",\"Console\",\"1\",\"50,000 K\"\n\"NetMedic.exe\",\"5678\",\"Console\",\"1\",\"20,000 K\"\n"
+	gotWin := parseProxyProcesses(winOut, true)
+	if len(gotWin) != 1 || gotWin[0] != "mihomo.exe" {
+		t.Fatalf("unexpected win proxy processes: %v", gotWin)
+	}
+}

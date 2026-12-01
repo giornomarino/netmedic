@@ -283,23 +283,39 @@ func evaluateAdaptersAndRoutes(ar *AdapterRouteState, conn *ConnectivityState) [
 		for _, r := range ar.AnomalousRoutes {
 			lines = append(lines, fmt.Sprintf("• %s -> 网关 %s (接口 %s): %s", r.Destination, r.Gateway, r.Interface, r.Reason))
 		}
-		status := SeverityWarn
-		if conn != nil && !conn.DirectOK {
-			status = SeverityError
+		proxyRunning := len(ar.ActiveProxyProcesses) > 0
+		networkHealthy := conn == nil || conn.DirectOK || conn.ProxyOK
+		if proxyRunning && networkHealthy {
+			detail := fmt.Sprintf("活跃代理进程: %s\n%s", strings.Join(ar.ActiveProxyProcesses, ", "), strings.Join(lines, "\n"))
+			items = append(items, CheckItem{
+				ID:         "route_table",
+				Category:   CategoryAdapter,
+				Title:      "TUN / Fake-IP 虚拟路由运行中",
+				Status:     SeverityInfo,
+				Summary:    fmt.Sprintf("检测到 %d 条 TUN / Fake-IP 路由，且代理内核（%s）正在运行，属于正常状态", len(ar.AnomalousRoutes), strings.Join(ar.ActiveProxyProcesses, ", ")),
+				Detail:     detail,
+				Suggestion: "当前代理正在通过这些虚拟路由接管流量，请勿在代理运行期间清理；若关闭代理后仍残留并导致断网，再点击清理。",
+				Fixable:    false,
+			})
+		} else {
+			status := SeverityWarn
+			if conn != nil && !conn.DirectOK {
+				status = SeverityError
+			}
+			items = append(items, CheckItem{
+				ID:            "route_table",
+				Category:      CategoryAdapter,
+				Title:         "检测到虚拟网卡异常路由",
+				Status:        status,
+				Summary:       fmt.Sprintf("发现 %d 条 TUN / Fake-IP 相关路由，未检测到对应代理内核运行，可能导致断网", len(ar.AnomalousRoutes)),
+				Detail:        strings.Join(lines, "\n"),
+				Suggestion:    "如当前未开启 VPN/TUN 代理，建议点击「清理异常虚拟路由」恢复正常路由表。",
+				Fixable:       true,
+				FixID:         "clean_routes",
+				FixLabel:      "清理异常虚拟路由",
+				RequiresAdmin: true,
+			})
 		}
-		items = append(items, CheckItem{
-			ID:            "route_table",
-			Category:      CategoryAdapter,
-			Title:         "检测到虚拟网卡异常路由",
-			Status:        status,
-			Summary:       fmt.Sprintf("发现 %d 条 TUN / Fake-IP 相关路由，若代理未运行会导致断网", len(ar.AnomalousRoutes)),
-			Detail:        strings.Join(lines, "\n"),
-			Suggestion:    "如当前未开启 VPN/TUN 代理，建议点击「清理异常虚拟路由」恢复正常路由表。",
-			Fixable:       true,
-			FixID:         "clean_routes",
-			FixLabel:      "清理异常虚拟路由",
-			RequiresAdmin: true,
-		})
 	}
 
 	return items
