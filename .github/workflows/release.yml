@@ -65,14 +65,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "${GITHUB_REF_NAME}" \
+              --repo "${GITHUB_REPOSITORY}" \
               artifacts/NetMedic-macOS-universal/NetMedic-macOS-universal.dmg \
               artifacts/NetMedic-macOS-universal/NetMedic-macOS-universal.zip \
               artifacts/NetMedic-Windows-amd64/NetMedic.exe \
               --clobber
           else
             gh release create "${GITHUB_REF_NAME}" \
+              --repo "${GITHUB_REPOSITORY}" \
               artifacts/NetMedic-macOS-universal/NetMedic-macOS-universal.dmg \
               artifacts/NetMedic-macOS-universal/NetMedic-macOS-universal.zip \
               artifacts/NetMedic-Windows-amd64/NetMedic.exe \
