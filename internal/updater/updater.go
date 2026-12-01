@@ -126,18 +126,29 @@ func parseSemver(v string) [3]int {
 }
 
 func pickAssetURL(assets []ghAsset, goos, fallback string) string {
+	if goos == "darwin" {
+		var dmgURL string
+		for _, a := range assets {
+			lower := strings.ToLower(a.Name)
+			if !(strings.Contains(lower, "macos") || strings.Contains(lower, "darwin")) {
+				continue
+			}
+			if strings.HasSuffix(lower, ".zip") {
+				return a.BrowserDownloadURL
+			}
+			if dmgURL == "" && strings.HasSuffix(lower, ".dmg") {
+				dmgURL = a.BrowserDownloadURL
+			}
+		}
+		if dmgURL != "" {
+			return dmgURL
+		}
+		return fallback
+	}
 	for _, a := range assets {
 		lower := strings.ToLower(a.Name)
-		switch goos {
-		case "darwin":
-			if (strings.Contains(lower, "macos") || strings.Contains(lower, "darwin")) &&
-				(strings.HasSuffix(lower, ".zip") || strings.HasSuffix(lower, ".dmg")) {
-				return a.BrowserDownloadURL
-			}
-		case "windows":
-			if strings.HasSuffix(lower, ".exe") {
-				return a.BrowserDownloadURL
-			}
+		if goos == "windows" && strings.HasSuffix(lower, ".exe") {
+			return a.BrowserDownloadURL
 		}
 	}
 	return fallback

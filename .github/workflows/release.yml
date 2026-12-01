@@ -21,14 +21,21 @@ jobs:
         run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
       - name: Build macOS Universal App
         run: wails build -platform darwin/universal
-      - name: Archive macOS App
+      - name: Archive macOS App (ZIP & DMG)
         run: |
           cd build/bin
           zip -r NetMedic-macOS-universal.zip NetMedic.app
+          mkdir -p dmg_stage
+          cp -R NetMedic.app dmg_stage/
+          ln -s /Applications dmg_stage/Applications
+          hdiutil create -volname "NetMedic" -srcfolder dmg_stage -ov -format UDZO NetMedic-macOS-universal.dmg
+          rm -rf dmg_stage
       - uses: actions/upload-artifact@v4
         with:
           name: NetMedic-macOS-universal
-          path: build/bin/NetMedic-macOS-universal.zip
+          path: |
+            build/bin/NetMedic-macOS-universal.zip
+            build/bin/NetMedic-macOS-universal.dmg
 
   build-windows:
     runs-on: windows-latest
@@ -58,8 +65,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" \
-            artifacts/NetMedic-macOS-universal/NetMedic-macOS-universal.zip \
-            artifacts/NetMedic-Windows-amd64/NetMedic.exe \
-            --title "NetMedic ${GITHUB_REF_NAME}" \
-            --generate-notes
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" \
+              artifacts/NetMedic-macOS-universal/NetMedic-macOS-universal.dmg \
+              artifacts/NetMedic-macOS-universal/NetMedic-macOS-universal.zip \
+              artifacts/NetMedic-Windows-amd64/NetMedic.exe \
+              --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" \
+              artifacts/NetMedic-macOS-universal/NetMedic-macOS-universal.dmg \
+              artifacts/NetMedic-macOS-universal/NetMedic-macOS-universal.zip \
+              artifacts/NetMedic-Windows-amd64/NetMedic.exe \
+              --title "NetMedic ${GITHUB_REF_NAME}" \
+              --generate-notes
+          fi
