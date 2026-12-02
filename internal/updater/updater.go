@@ -1,10 +1,13 @@
 package updater
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -195,14 +198,7 @@ func InstallUpdate(downloadURL string) error {
 		return fmt.Errorf("下载更新失败，服务器返回 HTTP %d", resp.StatusCode)
 	}
 
-	fileName := filepath.Base(resp.Request.URL.Path)
-	if fileName == "" || fileName == "." || fileName == "/" {
-		if runtime.GOOS == "windows" {
-			fileName = "NetMedic.exe"
-		} else {
-			fileName = "NetMedic-update.zip"
-		}
-	}
+	fileName := resolveDownloadFileName(downloadURL, resp)
 	archivePath := filepath.Join(tmpDir, fileName)
 	out, err := os.Create(archivePath)
 	if err != nil {
@@ -224,6 +220,51 @@ func InstallUpdate(downloadURL string) error {
 	default:
 		return fmt.Errorf("当前平台（%s）暂不支持自动替换，请手动下载安装", runtime.GOOS)
 	}
+}
+
+func resolveDownloadFileName(downloadURL string, resp *http.Response) string {
+	// 1. Prefer Content-Disposition header if present.
+	if resp != nil {
+		if cd := resp.Header.Get("Content-Disposition"); cd != "" {
+			if _, params, err := mime.ParseMediaType(cd); err == nil {
+				if name := strings.TrimSpace(params["filename"]); name != "" {
+					if base := filepath.Base(name); base != "" && base != "." && base != "/" {
+						return base
+					}
+				}
+			}
+		}
+	}
+	// 2. Prefer original download URL path (GitHub redirects to a UUID path without extension).
+	if u, err := url.Parse(downloadURL); err == nil {
+		if base := filepath.Base(u.Path); base != "" && base != "." && base != "/" && strings.Contains(base, ".") {
+			return base
+		}
+	}
+	// 3. Fallback to final redirected URL path.
+	if resp != nil && resp.Request != nil && resp.Request.URL != nil {
+		if base := filepath.Base(resp.Request.URL.Path); base != "" && base != "." && base != "/" {
+			return base
+		}
+	}
+	if runtime.GOOS == "windows" {
+		return "NetMedic.exe"
+	}
+	return "NetMedic-update.zip"
+}
+
+func isZipFile(path string) bool {
+	if strings.HasSuffix(strings.ToLower(path), ".zip") {
+		return true
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var magic [4]byte
+	n, _ := f.Read(magic[:])
+	return n == 4 && bytes.Equal(magic[:], []byte{'P', 'K', 0x03, 0x04})
 }
 
 func currentMacAppBundle() string {
@@ -254,7 +295,7 @@ func applyDarwinUpdate(archivePath, tmpDir string) error {
 	if err := os.MkdirAll(extractDir, 0755); err != nil {
 		return err
 	}
-	if strings.HasSuffix(strings.ToLower(archivePath), ".zip") {
+	if isZipFile(archivePath) {
 		if out, err := exec.Command("ditto", "-xk", archivePath, extractDir).CombinedOutput(); err != nil {
 			return fmt.Errorf("解压更新包失败: %s", strings.TrimSpace(string(out)))
 		}
@@ -273,6 +314,9 @@ func applyDarwinUpdate(archivePath, tmpDir string) error {
 	if newApp == "" {
 		return fmt.Errorf("更新包中未找到 NetMedic.app")
 	}
+
+	// Clear quarantine while the extracted bundle is still in tmpDir (before moving into /Applications).
+	_ = exec.Command("xattr", "-dr", "com.apple.quarantine", newApp).Run()
 
 	pid := os.Getpid()
 	backupApp := appBundle + ".old"
