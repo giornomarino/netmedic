@@ -184,7 +184,7 @@ public class WinInet {
 [WinInet]::InternetSetOption([IntPtr]::Zero, 39, [IntPtr]::Zero, 0) | Out-Null
 [WinInet]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0) | Out-Null
 `
-	_, _ = runCmd(8*time.Second, "powershell", "-NoProfile", "-NonInteractive", "-Command", notifyScript)
+	_, _ = runCmd(8*time.Second, "powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", notifyScript)
 
 	// Reset WinHTTP proxy (may require admin)
 	if out, err := runCmd(5*time.Second, "netsh", "winhttp", "reset", "proxy"); err == nil {
@@ -209,7 +209,7 @@ func (w *windowsDriver) GetAdaptersAndRoutes() (*AdapterRouteState, error) {
 
 	// 1. Inspect network adapters via PowerShell
 	psAdapters := `Get-NetAdapter | Select-Object Name,InterfaceDescription,Status | Format-Table -HideTableHeaders -AutoSize`
-	if out, err := runCmd(8*time.Second, "powershell", "-NoProfile", "-NonInteractive", "-Command", psAdapters); err == nil {
+	if out, err := runCmd(8*time.Second, "powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psAdapters); err == nil {
 		state.RawAdapters = out
 		for _, line := range strings.Split(out, "\n") {
 			line = strings.TrimSpace(line)
@@ -325,7 +325,7 @@ func (w *windowsDriver) GetDNSState() (*DNSState, error) {
 	}
 
 	psDNS := `Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object {$_.ServerAddresses.Count -gt 0} | ForEach-Object { $_.ServerAddresses }`
-	if out, err := runCmd(8*time.Second, "powershell", "-NoProfile", "-NonInteractive", "-Command", psDNS); err == nil {
+	if out, err := runCmd(8*time.Second, "powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psDNS); err == nil {
 		state.RawDNS = out
 		seen := map[string]bool{}
 		for _, line := range strings.Split(out, "\n") {
@@ -375,7 +375,7 @@ func (w *windowsDriver) FixDNSAndStack(fixID string) (*FixResult, error) {
 			}, nil
 		}
 		ps := `Get-NetAdapter | Where-Object {$_.Status -eq 'Up'} | ForEach-Object { Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ResetServerAddresses }`
-		out, err := runCmd(10*time.Second, "powershell", "-NoProfile", "-NonInteractive", "-Command", ps)
+		out, err := runCmd(10*time.Second, "powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps)
 		_, _ = runCmd(5*time.Second, "ipconfig", "/flushdns")
 		if err != nil {
 			return &FixResult{FixID: fixID, Title: "重置 DNS 为自动获取", Success: false, Message: err.Error(), Output: out}, nil

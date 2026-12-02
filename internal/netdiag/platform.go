@@ -30,6 +30,7 @@ func runCmd(timeout time.Duration, name string, args ...string) (string, error) 
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, name, args...)
+	hideWindow(cmd)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out

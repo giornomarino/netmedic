@@ -309,6 +309,7 @@ func applyWindowsUpdate(newExePath string) error {
 		backupExe, exe, backupExe, newExePath, exe, exe, backupExe,
 	)
 	cmd := exec.Command("cmd", "/C", script)
+	hideWindow(cmd)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("无法启动更新脚本: %w", err)
 	}
