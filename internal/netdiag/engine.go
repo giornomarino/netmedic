@@ -2,6 +2,7 @@ package netdiag
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"runtime"
 	"sort"
@@ -52,14 +53,14 @@ func (e *Engine) RunDiagnosis() *DiagnosticReport {
 		RawSnapshots: map[string]string{},
 	}
 
-	proxyState, _ := e.driver.GetSystemProxy()
+	proxyState, proxyErr := e.driver.GetSystemProxy()
 	if proxyState == nil {
 		proxyState = &ProxyState{EnvProxies: collectEnvProxies()}
 	}
 	report.Proxy = proxyState
 	report.RawSnapshots["proxy"] = proxyState.RawOutput
 
-	adapterState, _ := e.driver.GetAdaptersAndRoutes()
+	adapterState, adapterErr := e.driver.GetAdaptersAndRoutes()
 	if adapterState == nil {
 		adapterState = &AdapterRouteState{}
 	}
@@ -67,7 +68,7 @@ func (e *Engine) RunDiagnosis() *DiagnosticReport {
 	report.RawSnapshots["routes"] = adapterState.RawRoutes
 	report.RawSnapshots["adapters"] = adapterState.RawAdapters
 
-	dnsState, _ := e.driver.GetDNSState()
+	dnsState, dnsErr := e.driver.GetDNSState()
 	if dnsState == nil {
 		dnsState = &DNSState{HostsPath: e.driver.HostsFilePath()}
 	}
@@ -77,11 +78,23 @@ func (e *Engine) RunDiagnosis() *DiagnosticReport {
 	connState := runConnectivityProbes(proxyState)
 	report.Connectivity = connState
 
-	// Evaluate findings across all 4 categories
-	report.Items = append(report.Items, evaluateProxy(proxyState)...)
-	report.Items = append(report.Items, evaluateAdaptersAndRoutes(adapterState, connState)...)
-	report.Items = append(report.Items, evaluateDNS(dnsState)...)
-	report.Items = append(report.Items, evaluateConnectivity(connState, proxyState)...)
+	// Unavailable snapshots must not be reported as healthy or used for automatic repair.
+	if proxyErr != nil {
+		report.Items = append(report.Items, unavailable("proxy_system", CategoryProxy, "系统代理配置", proxyErr))
+	} else {
+		report.Items = append(report.Items, evaluateProxy(proxyState)...)
+	}
+	if adapterErr != nil {
+		report.Items = append(report.Items, unavailable("route_table", CategoryAdapter, "路由表与虚拟接口", adapterErr))
+	} else {
+		report.Items = append(report.Items, evaluateAdaptersAndRoutes(adapterState, connState)...)
+	}
+	if dnsErr != nil {
+		report.Items = append(report.Items, unavailable("dns_resolve", CategoryDNS, "DNS 设置", dnsErr))
+	} else {
+		report.Items = append(report.Items, evaluateDNS(dnsState)...)
+	}
+	report.Items = append(report.Items, evaluateConnectivity(connState, adapterState)...)
 
 	// Compute summary statistics and health score
 	score := 100
@@ -111,6 +124,10 @@ func (e *Engine) RunDiagnosis() *DiagnosticReport {
 	return report
 }
 
+func unavailable(id string, category Category, title string, err error) CheckItem {
+	return CheckItem{ID: id, Category: category, Title: title, Status: SeverityWarn, Summary: "无法读取，状态未知", Detail: err.Error()}
+}
+
 func evaluateProxy(p *ProxyState) []CheckItem {
 	var items []CheckItem
 
@@ -138,16 +155,17 @@ func evaluateProxy(p *ProxyState) []CheckItem {
 
 		if len(deadEps) > 0 {
 			items = append(items, CheckItem{
-				ID:         "proxy_system",
-				Category:   CategoryProxy,
-				Title:      "检测到失效的系统代理（幽灵代理）",
-				Status:     SeverityError,
-				Summary:    fmt.Sprintf("发现 %d 个已开启但端口无响应的系统代理，这是最常见的断网原因！", len(deadEps)),
-				Detail:     "失效代理:\n" + strings.Join(deadEps, "\n"),
-				Suggestion: "代理软件可能已关闭或异常退出，但未清除系统代理设置。建议点击「一键关闭系统代理」。",
-				Fixable:    true,
-				FixID:      "clear_system_proxy",
-				FixLabel:   "关闭系统代理",
+				ID:          "proxy_system",
+				Category:    CategoryProxy,
+				Title:       "检测到失效的系统代理（幽灵代理）",
+				Status:      SeverityError,
+				Summary:     fmt.Sprintf("发现 %d 个已开启但端口无响应的系统代理，这是最常见的断网原因！", len(deadEps)),
+				Detail:      "失效代理:\n" + strings.Join(deadEps, "\n"),
+				Suggestion:  "代理软件可能已关闭或异常退出，但未清除系统代理设置。建议点击「一键关闭系统代理」。",
+				Fixable:     true,
+				AutoFixable: len(deadLocalProxies(p)) > 0,
+				FixID:       "clear_system_proxy",
+				FixLabel:    "关闭系统代理",
 			})
 		} else if len(liveEps) > 0 || len(p.PACUrls) > 0 {
 			var detailLines []string
@@ -181,7 +199,7 @@ func evaluateProxy(p *ProxyState) []CheckItem {
 		sort.Strings(keys)
 		var lines []string
 		for _, k := range keys {
-			lines = append(lines, fmt.Sprintf("%s=%s", k, p.EnvProxies[k]))
+			lines = append(lines, fmt.Sprintf("%s=%s", k, redactProxyValue(p.EnvProxies[k])))
 		}
 		items = append(items, CheckItem{
 			ID:         "proxy_env",
@@ -397,10 +415,15 @@ func evaluateDNS(d *DNSState) []CheckItem {
 	return items
 }
 
-func evaluateConnectivity(c *ConnectivityState, p *ProxyState) []CheckItem {
+func evaluateConnectivity(c *ConnectivityState, ar *AdapterRouteState) []CheckItem {
 	var items []CheckItem
 
-	var lines []string
+	lines := []string{"探测绕过系统 HTTP 代理设置，流量仍可能经过 TUN/VPN 路由。"}
+	if ar != nil && len(ar.VirtualAdapters) > 0 {
+		for _, adapter := range ar.VirtualAdapters {
+			lines = append(lines, fmt.Sprintf("虚拟接口 %s (%s): %s", adapter.Name, adapter.Type, adapter.Status))
+		}
+	}
 	for _, pr := range c.Probes {
 		icon := "✓"
 		if !pr.Success {
@@ -417,11 +440,11 @@ func evaluateConnectivity(c *ConnectivityState, p *ProxyState) []CheckItem {
 		items = append(items, CheckItem{
 			ID:         "conn_compare",
 			Category:   CategoryConnectivity,
-			Title:      "直连正常，但系统代理通道不通",
+			Title:      "绕过系统代理可访问，所选代理探测失败",
 			Status:     SeverityError,
-			Summary:    fmt.Sprintf("绕过代理直连互联网正常，但通过系统代理 %s 访问失败", c.TestedProxyURL),
+			Summary:    fmt.Sprintf("绕过系统代理的网页探测通过，经 %s 的探测失败", c.TestedProxyURL),
 			Detail:     strings.Join(lines, "\n"),
-			Suggestion: "问题 100% 出在代理配置或代理节点失效！点击「关闭系统代理」即可立即恢复正常上网。",
+			Suggestion: "检查所测代理的配置和节点状态，也可先查看其他系统代理配置。",
 			Fixable:    true,
 			FixID:      "clear_system_proxy",
 			FixLabel:   "关闭系统代理恢复直连",
@@ -436,9 +459,9 @@ func evaluateConnectivity(c *ConnectivityState, p *ProxyState) []CheckItem {
 		items = append(items, CheckItem{
 			ID:            "conn_compare",
 			Category:      CategoryConnectivity,
-			Title:         "直连互联网异常",
+			Title:         "绕过系统代理的网页探测失败",
 			Status:        SeverityError,
-			Summary:       "绕过系统代理后依然无法访问外部测试地址",
+			Summary:       "绕过系统代理的 HTTP/HTTPS 测试均未达到预期响应",
 			Detail:        strings.Join(lines, "\n"),
 			Suggestion:    "请检查 Wi-Fi/网线连接，或清理上方检测到的虚拟网卡/路由异常与 DNS 异常。",
 			Fixable:       true,
@@ -447,9 +470,9 @@ func evaluateConnectivity(c *ConnectivityState, p *ProxyState) []CheckItem {
 			RequiresAdmin: true,
 		})
 	} else {
-		summary := "直连互联网正常"
+		summary := "绕过系统代理的网页探测通过"
 		if c.ProxyTested && c.ProxyOK {
-			summary = fmt.Sprintf("直连与系统代理 (%s) 均正常连通", c.TestedProxyURL)
+			summary = fmt.Sprintf("绕过系统代理及通过 %s 的网页探测均通过", c.TestedProxyURL)
 		}
 		items = append(items, CheckItem{
 			ID:       "conn_compare",
@@ -475,54 +498,116 @@ func buildConclusion(r *DiagnosticReport) string {
 }
 
 // ExecuteFix runs a single repair action by FixID.
-func (e *Engine) ExecuteFix(fixID string) *FixResult {
+func (e *Engine) executeFix(fixID string) *FixResult {
+	var result *FixResult
+	var err error
 	switch fixID {
 	case "clear_system_proxy":
-		res, _ := e.driver.ClearSystemProxy()
-		return res
-	case "clean_routes":
-		res, _ := e.driver.FixRoutesAndAdapters(fixID)
-		return res
-	case "reset_dns", "flush_dns", "reset_winsock":
-		res, _ := e.driver.FixDNSAndStack(fixID)
-		return res
-	default:
-		return &FixResult{
-			FixID:   fixID,
-			Title:   "未知修复项",
-			Success: false,
-			Message: "不支持的修复操作: " + fixID,
+		result, err = e.driver.ClearSystemProxy()
+		if err == nil && result != nil {
+			state, readErr := e.driver.GetSystemProxy()
+			err = readErr
+			result.Success = result.Success && state != nil && len(state.Endpoints) == 0 && len(state.PACUrls) == 0
 		}
+	case "clean_routes":
+		result, err = e.driver.FixRoutesAndAdapters(fixID)
+	case "reset_dns", "flush_dns", "reset_winsock":
+		result, err = e.driver.FixDNSAndStack(fixID)
+	default:
+		err = fmt.Errorf("未知修复项：%s", fixID)
 	}
+	if result == nil {
+		result = &FixResult{FixID: fixID}
+	}
+	if err != nil {
+		result.Success = false
+		result.Message = err.Error()
+	}
+	return result
 }
 
-// FixAllSafe runs all safe automatic fixes for current error/warn findings.
-func (e *Engine) FixAllSafe(report *DiagnosticReport) []*FixResult {
-	if report == nil {
-		report = e.RunDiagnosis()
+func isDeadLocalProxy(ep ProxyEndpoint) bool {
+	ip := net.ParseIP(strings.Trim(ep.Host, "[]"))
+	loopback := strings.EqualFold(ep.Host, "localhost") || (ip != nil && ip.IsLoopback())
+	return ep.Enabled && loopback && ep.Port > 0 && !ep.Alive && ep.Refused
+}
+
+func deadLocalProxies(state *ProxyState) []ProxyEndpoint {
+	var targets []ProxyEndpoint
+	for _, endpoint := range state.Endpoints {
+		if !isDeadLocalProxy(endpoint) || endpoint.Service == "WinHTTP" {
+			continue
+		}
+		if endpoint.Service == "WinINET" {
+			blocked := false
+			for _, current := range state.Endpoints {
+				blocked = blocked || (current.Service == "WinINET" && !isDeadLocalProxy(current))
+			}
+			for _, pac := range state.PACUrls {
+				blocked = blocked || strings.HasPrefix(pac, "WinINET:")
+			}
+			if blocked {
+				continue
+			}
+			targets = append(targets, endpoint)
+			break // One switch controls all WinINET static proxy endpoints.
+		}
+		targets = append(targets, endpoint)
 	}
-	seen := map[string]bool{}
+	return targets
+}
+
+func (e *Engine) FixAllSafe(report *DiagnosticReport) []*FixResult {
+	if report == nil || report.Proxy == nil || len(deadLocalProxies(report.Proxy)) == 0 {
+		return nil
+	}
 	var results []*FixResult
-	for _, item := range report.Items {
-		if !item.Fixable || item.FixID == "" || seen[item.FixID] {
-			continue
+	for _, target := range deadLocalProxies(report.Proxy) {
+		result := &FixResult{FixID: "disable_dead_proxy", Title: target.Service + " " + target.Protocol}
+		before, err := e.driver.GetSystemProxy()
+		if err == nil && before != nil {
+			found := false
+			for _, candidate := range deadLocalProxies(before) {
+				found = found || sameEndpoint(candidate, target)
+			}
+			if !found {
+				err = fmt.Errorf("代理配置或端口状态已变化")
+			}
 		}
-		// Only auto-fix items that actually have error or warn status
-		if item.Status != SeverityError && item.Status != SeverityWarn {
-			continue
+		if err == nil {
+			result.BackupPath, err = saveRepairSnapshot(&RepairPlan{FixID: result.FixID, Proxy: before})
 		}
-		// Never auto-run Winsock reset without explicit click since it requires reboot
-		if item.FixID == "reset_winsock" {
-			continue
+		if err == nil {
+			err = e.driver.DisableDeadProxy(target)
 		}
-		seen[item.FixID] = true
-		results = append(results, e.ExecuteFix(item.FixID))
+		if err == nil {
+			after, readErr := e.driver.GetSystemProxy()
+			err = readErr
+			result.Success = after != nil
+			if after != nil {
+				for _, endpoint := range after.Endpoints {
+					if sameEndpoint(endpoint, target) || (target.Service == "WinINET" && endpoint.Service == "WinINET") {
+						result.Success = false
+					}
+				}
+			}
+		}
+		result.Message = "已重新读取目标代理配置"
+		if err != nil {
+			result.Success = false
+			result.Message = err.Error()
+		}
+		results = append(results, result)
 	}
 	return results
 }
 
+func sameEndpoint(a, b ProxyEndpoint) bool {
+	return a.Service == b.Service && a.Protocol == b.Protocol && a.Host == b.Host && a.Port == b.Port
+}
+
 // FormatReportMarkdown generates a clean, shareable diagnostic report for troubleshooting.
-func FormatReportMarkdown(r *DiagnosticReport) string {
+func FormatReportMarkdown(r *DiagnosticReport, includeRaw ...bool) string {
 	if r == nil {
 		return "暂无诊断数据"
 	}
@@ -548,7 +633,7 @@ func FormatReportMarkdown(r *DiagnosticReport) string {
 		b.WriteString(fmt.Sprintf("### %s %s\n", tag, item.Title))
 		b.WriteString(fmt.Sprintf("- 摘要: %s\n", item.Summary))
 		if item.Detail != "" {
-			b.WriteString("```text\n" + item.Detail + "\n```\n")
+			b.WriteString("```text\n" + redactReportURLs(item.Detail) + "\n```\n")
 		}
 		if item.Suggestion != "" {
 			b.WriteString(fmt.Sprintf("- 建议: %s\n", item.Suggestion))
@@ -556,13 +641,16 @@ func FormatReportMarkdown(r *DiagnosticReport) string {
 		b.WriteString("\n")
 	}
 
-	b.WriteString("## 原始网络快照\n\n")
+	if len(includeRaw) == 0 || !includeRaw[0] {
+		return b.String()
+	}
+	b.WriteString("## 原始网络快照（可能包含内部地址）\n\n")
 	for _, key := range []string{"proxy", "dns", "routes"} {
 		if snap := strings.TrimSpace(r.RawSnapshots[key]); snap != "" {
 			if len(snap) > 4000 {
 				snap = snap[:4000] + "\n... (已截断)"
 			}
-			b.WriteString(fmt.Sprintf("### Snapshot: %s\n```text\n%s\n```\n\n", key, snap))
+			b.WriteString(fmt.Sprintf("### Snapshot: %s\n```text\n%s\n```\n\n", key, redactReportURLs(snap)))
 		}
 	}
 

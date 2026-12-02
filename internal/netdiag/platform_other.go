@@ -2,6 +2,8 @@
 
 package netdiag
 
+import "fmt"
+
 import "os"
 
 type otherDriver struct{}
@@ -46,3 +48,9 @@ func (o *otherDriver) GetDNSState() (*DNSState, error) {
 func (o *otherDriver) FixDNSAndStack(fixID string) (*FixResult, error) {
 	return &FixResult{FixID: fixID, Success: false, Message: "当前操作系统暂不支持"}, nil
 }
+
+func (o *otherDriver) DisableDeadProxy(ProxyEndpoint) error {
+	return fmt.Errorf("此平台不支持修复系统代理")
+}
+
+func isRouteRepairTarget(RouteEntry) bool { return false }

@@ -56,3 +56,9 @@ wails build -platform windows/amd64
 go run ./cmd/netmedic-cli
 go run ./cmd/netmedic-cli -export report.md -fix
 ```
+
+## 发布签名
+
+发布流程使用 Ed25519 为安装包生成独立的 \`.sig\` 签名。首次配置时，可在本机运行 \`go run ./tools/release-sign --generate-keypair\`。将公钥置于 NetMedic 与两个 Clash 仓库的 Actions 变量 \`NETMEDIC_UPDATE_PUBLIC_KEY\`，将种子仅置于 NetMedic 仓库的 Actions Secret \`NETMEDIC_SIGNING_SEED\`。保管签名种子，公开发布时不要记录其值。
+
+批量修复仅关闭确认已停止监听的本机代理。重置 DNS 和清理虚拟路由需要确认界面显示的目标，操作前保存配置快照。导出报告默认脱敏并省略原始快照，如有需要可在导出前勾选。

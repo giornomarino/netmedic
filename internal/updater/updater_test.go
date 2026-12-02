@@ -1,10 +1,9 @@
 package updater
 
 import (
-	"net/http"
-	"net/url"
-	"os"
-	"path/filepath"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"testing"
 )
 
@@ -27,53 +26,30 @@ func TestIsNewerVersion(t *testing.T) {
 	}
 }
 
-func TestPickAssetURL(t *testing.T) {
-	assets := []ghAsset{
-		{Name: "NetMedic-macOS.zip", BrowserDownloadURL: "https://example.com/mac.zip"},
-		{Name: "NetMedic-Windows-amd64-Setup.exe", BrowserDownloadURL: "https://example.com/win-setup.exe"},
-		{Name: "NetMedic.exe", BrowserDownloadURL: "https://example.com/win.exe"},
-	}
-	if got := pickAssetURL(assets, "darwin", "https://fallback"); got != "https://example.com/mac.zip" {
-		t.Errorf("darwin asset = %q", got)
-	}
-	if got := pickAssetURL(assets, "windows", "https://fallback"); got != "https://example.com/win.exe" {
-		t.Errorf("windows asset = %q", got)
-	}
-	if got := pickAssetURL(assets, "linux", "https://fallback"); got != "https://fallback" {
-		t.Errorf("linux fallback = %q", got)
-	}
-}
-
-func TestResolveDownloadFileName(t *testing.T) {
-	origURL := "https://github.com/giornomarino/netmedic/releases/download/v67.1.7/NetMedic-macOS-universal.zip"
-	redirectURL, _ := url.Parse("https://release-assets.githubusercontent.com/github-production-release-asset/1473952170/669c1ed7-7e3e-4d35-bfeb-9a94d575f6fc")
-
-	// With Content-Disposition header
-	respWithCD := &http.Response{
-		Header:  http.Header{"Content-Disposition": []string{`attachment; filename=NetMedic-macOS-universal.zip`}},
-		Request: &http.Request{URL: redirectURL},
-	}
-	if got := resolveDownloadFileName(origURL, respWithCD); got != "NetMedic-macOS-universal.zip" {
-		t.Errorf("with Content-Disposition got %q", got)
-	}
-
-	// Without Content-Disposition header (falls back to original URL path, not UUID redirect path)
-	respNoCD := &http.Response{
-		Header:  http.Header{},
-		Request: &http.Request{URL: redirectURL},
-	}
-	if got := resolveDownloadFileName(origURL, respNoCD); got != "NetMedic-macOS-universal.zip" {
-		t.Errorf("without Content-Disposition got %q", got)
-	}
-}
-
-func TestIsZipFile(t *testing.T) {
-	dir := t.TempDir()
-	uuidPath := filepath.Join(dir, "669c1ed7-7e3e-4d35-bfeb-9a94d575f6fc")
-	if err := os.WriteFile(uuidPath, []byte{'P', 'K', 0x03, 0x04, 0x00, 0x00}, 0644); err != nil {
+func TestReleaseSignatureAndOrigin(t *testing.T) {
+	pub, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !isZipFile(uuidPath) {
-		t.Errorf("expected ZIP magic bytes to be detected without .zip extension")
+	const tag = "v67.1.9"
+	name := artifactName("windows", "amd64")
+	digest := sha256.Sum256([]byte("signed release"))
+	sig := hex.EncodeToString(ed25519.Sign(private, SignatureMessage(tag, name, digest[:])))
+	if !verifyArtifact(pub, tag, name, digest[:], sig) ||
+		verifyArtifact(pub, tag, "other.exe", digest[:], sig) ||
+		verifyArtifact(pub, "v67.1.10", name, digest[:], sig) ||
+		verifyArtifact(pub, tag, name, []byte("tampered"), sig) {
+		t.Fatal("signature verification failed to enforce tag, asset name and digest")
+	}
+	repo := "giornomarino/netmedic"
+	good := "https://github.com/" + repo + "/releases/download/" + tag + "/" + name
+	for _, test := range []struct{ candidate, expected string }{
+		{good, good},
+		{"https://example.org/NetMedic.exe", ""},
+		{"https://github.com/other/repo/releases/download/" + tag + "/" + name, ""},
+	} {
+		if got := assetURL([]ghAsset{{Name: name, BrowserDownloadURL: test.candidate}}, repo, tag, name); got != test.expected {
+			t.Errorf("assetURL(%q) = %q", test.candidate, got)
+		}
 	}
 }

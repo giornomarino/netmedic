@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version-file: go.mod
       - name: Cache Wails CLI
         id: cache-wails
         uses: actions/cache@v4
@@ -27,7 +27,9 @@ jobs:
         if: steps.cache-wails.outputs.cache-hit != 'true'
         run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
       - name: Build macOS Universal App
-        run: wails build -platform darwin/universal
+        env:
+          NETMEDIC_UPDATE_PUBLIC_KEY: ${{ vars.NETMEDIC_UPDATE_PUBLIC_KEY }}
+        run: wails build -platform darwin/universal -ldflags "-X netmedic/internal/updater.PublicKey=$NETMEDIC_UPDATE_PUBLIC_KEY"
       - name: Archive macOS App (ZIP & DMG)
         run: |
           cd build/bin
@@ -50,7 +52,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version-file: go.mod
       - name: Cache Wails CLI
         id: cache-wails
         uses: actions/cache@v4
@@ -61,7 +63,9 @@ jobs:
         if: steps.cache-wails.outputs.cache-hit != 'true'
         run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
       - name: Build Windows AMD64 Executable
-        run: wails build -platform windows/amd64
+        env:
+          NETMEDIC_UPDATE_PUBLIC_KEY: ${{ vars.NETMEDIC_UPDATE_PUBLIC_KEY }}
+        run: wails build -platform windows/amd64 -ldflags "-X netmedic/internal/updater.PublicKey=$env:NETMEDIC_UPDATE_PUBLIC_KEY"
       - name: Build Windows NSIS Installer
         shell: pwsh
         run: |
@@ -87,28 +91,26 @@ jobs:
     needs: [build-macos, build-windows]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+      - name: Sign release assets
+        env:
+          NETMEDIC_SIGNING_SEED: ${{ secrets.NETMEDIC_SIGNING_SEED }}
+          NETMEDIC_UPDATE_PUBLIC_KEY: ${{ vars.NETMEDIC_UPDATE_PUBLIC_KEY }}
+        run: |
+          go run ./tools/release-sign "$GITHUB_REF_NAME" artifacts/*/NetMedic*.exe artifacts/*/NetMedic*.zip artifacts/*/NetMedic*.dmg
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" \
-              --repo "${GITHUB_REPOSITORY}" \
-              artifacts/NetMedic-macOS-universal/NetMedic-macOS-universal.dmg \
-              artifacts/NetMedic-macOS-universal/NetMedic-macOS-universal.zip \
-              artifacts/NetMedic-Windows-amd64/NetMedic-Windows-amd64-Setup.exe \
-              artifacts/NetMedic-Windows-amd64/NetMedic.exe \
-              --clobber
+          assets=(artifacts/*/NetMedic*)
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "${assets[@]}" --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" \
-              --repo "${GITHUB_REPOSITORY}" \
-              artifacts/NetMedic-macOS-universal/NetMedic-macOS-universal.dmg \
-              artifacts/NetMedic-macOS-universal/NetMedic-macOS-universal.zip \
-              artifacts/NetMedic-Windows-amd64/NetMedic-Windows-amd64-Setup.exe \
-              artifacts/NetMedic-Windows-amd64/NetMedic.exe \
-              --title "NetMedic ${GITHUB_REF_NAME}" \
-              --generate-notes
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "${assets[@]}" --title "NetMedic $GITHUB_REF_NAME" --generate-notes
           fi

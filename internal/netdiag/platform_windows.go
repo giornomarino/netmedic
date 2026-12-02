@@ -3,6 +3,7 @@
 package netdiag
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -75,9 +76,10 @@ func (w *windowsDriver) GetSystemProxy() (*ProxyState, error) {
 
 		if proxyEnable && proxyServer != "" {
 			for _, ep := range parseWindowsProxyServer("WinINET", proxyServer) {
-				alive, _, probeErr := probeTCP(ep.Host, ep.Port, 1500*time.Millisecond)
+				alive, _, probeErr, refused := probeTCP(ep.Host, ep.Port, 1500*time.Millisecond)
 				ep.Alive = alive
 				ep.ProbeErr = probeErr
+				ep.Refused = refused
 				state.Endpoints = append(state.Endpoints, ep)
 			}
 		}
@@ -103,16 +105,17 @@ func (w *windowsDriver) GetSystemProxy() (*ProxyState, error) {
 		re := regexp.MustCompile(`(?i)Proxy Server\(s\)\s*:\s*(\S+)`)
 		if m := re.FindStringSubmatch(winhttpOut); len(m) == 2 {
 			for _, ep := range parseWindowsProxyServer("WinHTTP", m[1]) {
-				alive, _, probeErr := probeTCP(ep.Host, ep.Port, 1500*time.Millisecond)
+				alive, _, probeErr, refused := probeTCP(ep.Host, ep.Port, 1500*time.Millisecond)
 				ep.Alive = alive
 				ep.ProbeErr = probeErr
+				ep.Refused = refused
 				state.Endpoints = append(state.Endpoints, ep)
 			}
 		}
 	}
 
 	state.RawOutput = rawBuilder.String()
-	return state, nil
+	return state, err
 }
 
 // parseWindowsProxyServer parses formats like "127.0.0.1:7890" or "http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:7891".
@@ -152,6 +155,32 @@ func parseWindowsProxyServer(service, raw string) []ProxyEndpoint {
 	return eps
 }
 
+func (w *windowsDriver) DisableDeadProxy(ep ProxyEndpoint) error {
+	if ep.Service != "WinINET" {
+		return fmt.Errorf("此系统代理需要手动确认")
+	}
+	// WinINET has a single enable switch. Read the group again before changing it.
+	state, err := w.GetSystemProxy()
+	if err != nil {
+		return err
+	}
+	for _, pac := range state.PACUrls {
+		if strings.HasPrefix(pac, "WinINET:") {
+			return fmt.Errorf("WinINET 还有 PAC 配置，请手动确认")
+		}
+	}
+	for _, current := range state.Endpoints {
+		if current.Service == "WinINET" && !isDeadLocalProxy(current) {
+			return fmt.Errorf("WinINET 还有其他启用的代理，请手动确认")
+		}
+	}
+	if _, err := runCmd(5*time.Second, "reg", "add", winInetRegKey, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "0", "/f"); err != nil {
+		return err
+	}
+	notifyWinInet()
+	return nil
+}
+
 func (w *windowsDriver) ClearSystemProxy() (*FixResult, error) {
 	var logs []string
 
@@ -171,7 +200,22 @@ func (w *windowsDriver) ClearSystemProxy() (*FixResult, error) {
 	_, _ = runCmd(5*time.Second, "reg", "delete", winInetRegKey, "/v", "AutoConfigURL", "/f")
 	logs = append(logs, "已清理 PAC 自动代理地址 (AutoConfigURL)")
 
-	// Notify Windows / browsers of proxy setting change via InternetSetOption
+	notifyWinInet()
+
+	if out, err := runCmd(5*time.Second, "netsh", "winhttp", "reset", "proxy"); err == nil {
+		logs = append(logs, "已重置 WinHTTP 代理为直连")
+	} else {
+		logs = append(logs, fmt.Sprintf("WinHTTP 代理未重置: %s", out))
+	}
+	after, err := w.GetSystemProxy()
+	return &FixResult{
+		FixID: "clear_system_proxy", Title: "关闭系统代理",
+		Success: err == nil && len(after.Endpoints) == 0 && len(after.PACUrls) == 0,
+		Message: "已重新读取 Windows 系统代理配置", Output: strings.Join(logs, "\n"),
+	}, err
+}
+
+func notifyWinInet() {
 	notifyScript := `
 Add-Type -TypeDefinition @"
 using System;
@@ -186,20 +230,6 @@ public class WinInet {
 `
 	_, _ = runCmd(8*time.Second, "powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", notifyScript)
 
-	// Reset WinHTTP proxy (may require admin)
-	if out, err := runCmd(5*time.Second, "netsh", "winhttp", "reset", "proxy"); err == nil {
-		logs = append(logs, "已重置 WinHTTP 代理为直连")
-	} else {
-		logs = append(logs, fmt.Sprintf("WinHTTP 代理重置跳过（需要管理员权限）: %s", out))
-	}
-
-	return &FixResult{
-		FixID:   "clear_system_proxy",
-		Title:   "关闭系统代理",
-		Success: true,
-		Message: "已关闭 Windows 系统代理并通知浏览器刷新设置",
-		Output:  strings.Join(logs, "\n"),
-	}, nil
 }
 
 func (w *windowsDriver) GetAdaptersAndRoutes() (*AdapterRouteState, error) {
@@ -295,28 +325,53 @@ func (w *windowsDriver) FixRoutesAndAdapters(fixID string) (*FixResult, error) {
 		}, nil
 	}
 
-	var logs []string
-	cleanRoutes := [][]string{
-		{"delete", "198.18.0.0"},
-		{"delete", "0.0.0.0", "mask", "128.0.0.0"},
-		{"delete", "128.0.0.0", "mask", "128.0.0.0"},
+	state, err := w.GetAdaptersAndRoutes()
+	if err != nil {
+		return nil, err
 	}
-	for _, args := range cleanRoutes {
-		out, err := runCmd(5*time.Second, "route", args...)
-		if err == nil {
-			logs = append(logs, fmt.Sprintf("route %s: 成功", strings.Join(args, " ")))
-		} else if out != "" {
-			logs = append(logs, fmt.Sprintf("route %s: %s", strings.Join(args, " "), out))
+	result := &FixResult{FixID: fixID, Title: "清理已确认的虚拟路由"}
+	if len(state.ActiveProxyProcesses) != 0 {
+		result.Message = "仍检测到活动代理进程，路由未修改"
+		return result, nil
+	}
+	var targets []RouteEntry
+	var logs []string
+	for _, route := range state.AnomalousRoutes {
+		if !isRouteRepairTarget(route) {
+			continue
+		}
+		dest, mask, ok := strings.Cut(route.Destination, "/")
+		if !ok {
+			continue
+		}
+		bits, _ := net.IPMask(net.ParseIP(mask).To4()).Size()
+		gateway := route.Gateway
+		if net.ParseIP(gateway) == nil {
+			gateway = "0.0.0.0"
+		}
+		targets = append(targets, route)
+		script := fmt.Sprintf(`$ErrorActionPreference='Stop'; $i=@(Get-NetIPAddress -AddressFamily IPv4 -IPAddress '%s'); if ($i.Count -ne 1) { throw 'Ambiguous interface' }; $r=@(Get-NetRoute -InterfaceIndex $i[0].InterfaceIndex -DestinationPrefix '%s/%d' -NextHop '%s'); if ($r.Count -ne 1) { throw 'Ambiguous route' }; $r[0] | Remove-NetRoute -Confirm:$false`, route.Interface, dest, bits, gateway)
+		if out, err := runCmd(8*time.Second, "powershell", "-NoProfile", "-NonInteractive", "-Command", script); err != nil {
+			logs = append(logs, fmt.Sprintf("%s (%s): %s %v", route.Destination, route.Interface, out, err))
 		}
 	}
+	if len(targets) == 0 {
+		result.Message = "没有可定位到具体 Fake-IP 网卡的路由"
+		return result, nil
+	}
+	after, err := w.GetAdaptersAndRoutes()
+	if err != nil {
+		return result, err
+	}
+	result.Success = !routesRemain(after, targets)
+	result.Message = "已重新检查目标路由"
+	result.Output = strings.Join(logs, "\n")
+	return result, nil
+}
 
-	return &FixResult{
-		FixID:   fixID,
-		Title:   "清理异常虚拟路由",
-		Success: true,
-		Message: "已尝试清理残留的 TUN / Fake-IP 异常路由",
-		Output:  strings.Join(logs, "\n"),
-	}, nil
+func isRouteRepairTarget(route RouteEntry) bool {
+	ip := net.ParseIP(route.Interface).To4()
+	return ip != nil && ip[0] == 198 && (ip[1] == 18 || ip[1] == 19)
 }
 
 func (w *windowsDriver) GetDNSState() (*DNSState, error) {
@@ -324,17 +379,23 @@ func (w *windowsDriver) GetDNSState() (*DNSState, error) {
 		HostsPath: w.HostsFilePath(),
 	}
 
-	psDNS := `Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object {$_.ServerAddresses.Count -gt 0} | ForEach-Object { $_.ServerAddresses }`
-	if out, err := runCmd(8*time.Second, "powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psDNS); err == nil {
-		state.RawDNS = out
-		seen := map[string]bool{}
-		for _, line := range strings.Split(out, "\n") {
-			ip := strings.TrimSpace(line)
-			if net.ParseIP(ip) != nil && !seen[ip] {
-				seen[ip] = true
-				state.Servers = append(state.Servers, ip)
-				if isSuspiciousDNS(ip) {
-					state.SuspiciousServers = append(state.SuspiciousServers, ip)
+	psDNS := `$ErrorActionPreference='Stop'; $items=@(Get-NetAdapter | Where-Object Status -eq 'Up' | ForEach-Object { $a=$_; $s=@(Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex | ForEach-Object { $_.ServerAddresses } | Where-Object { $_ }); [pscustomobject]@{id=[string]$a.ifIndex;name=$a.Name;servers=$s} }); ConvertTo-Json -InputObject $items -Compress`
+	out, err := runCmd(8*time.Second, "powershell", "-NoProfile", "-NonInteractive", "-Command", psDNS)
+	if err != nil {
+		return state, err
+	}
+	state.RawDNS = out
+	if err := json.Unmarshal([]byte(out), &state.Services); err != nil {
+		return state, err
+	}
+	seen := map[string]bool{}
+	for _, service := range state.Services {
+		for _, server := range service.Servers {
+			if net.ParseIP(server) != nil && !seen[server] {
+				seen[server] = true
+				state.Servers = append(state.Servers, server)
+				if isSuspiciousDNS(server) {
+					state.SuspiciousServers = append(state.SuspiciousServers, server)
 				}
 			}
 		}
@@ -374,19 +435,36 @@ func (w *windowsDriver) FixDNSAndStack(fixID string) (*FixResult, error) {
 				Message:       "重置网卡 DNS 需要以「管理员身份运行」本工具",
 			}, nil
 		}
-		ps := `Get-NetAdapter | Where-Object {$_.Status -eq 'Up'} | ForEach-Object { Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ResetServerAddresses }`
-		out, err := runCmd(10*time.Second, "powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps)
-		_, _ = runCmd(5*time.Second, "ipconfig", "/flushdns")
+		state, err := w.GetDNSState()
 		if err != nil {
-			return &FixResult{FixID: fixID, Title: "重置 DNS 为自动获取", Success: false, Message: err.Error(), Output: out}, nil
+			return nil, err
 		}
-		return &FixResult{
-			FixID:   fixID,
-			Title:   "重置 DNS 为自动获取",
-			Success: true,
-			Message: "已将所有活动网卡的 DNS 重置为自动获取并刷新缓存",
-			Output:  out,
-		}, nil
+		targets := suspiciousDNSSettings(state)
+		result := &FixResult{FixID: fixID, Title: "重置选定网卡的 DNS"}
+		if len(targets) == 0 {
+			result.Message = "没有可定位的异常 DNS"
+			return result, nil
+		}
+		var logs []string
+		for _, svc := range targets {
+			index, err := strconv.Atoi(svc.ID)
+			if err != nil || index < 1 {
+				return result, fmt.Errorf("无法确认网卡编号")
+			}
+			script := fmt.Sprintf("$ErrorActionPreference='Stop'; Set-DnsClientServerAddress -InterfaceIndex %d -ResetServerAddresses", index)
+			if out, err := runCmd(10*time.Second, "powershell", "-NoProfile", "-NonInteractive", "-Command", script); err != nil {
+				logs = append(logs, fmt.Sprintf("%s: %s %v", svc.Name, out, err))
+			}
+		}
+		_, _ = runCmd(5*time.Second, "ipconfig", "/flushdns")
+		after, err := w.GetDNSState()
+		if err != nil {
+			return result, err
+		}
+		result.Success = dnsTargetsReset(after, targets)
+		result.Message = "已重新读取目标网卡的 DNS"
+		result.Output = strings.Join(logs, "\n")
+		return result, nil
 
 	case "reset_winsock":
 		if !w.IsAdmin() {

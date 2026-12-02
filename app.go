@@ -15,16 +15,18 @@ import (
 )
 
 const (
-	appVersion = "67.1.8"
+	appVersion = "67.3.0"
 	githubRepo = "giornomarino/netmedic"
 )
 
 // App exposes Go diagnostic & repair methods to the Wails frontend.
 type App struct {
-	ctx        context.Context
-	engine     *netdiag.Engine
-	mu         sync.RWMutex
-	lastReport *netdiag.DiagnosticReport
+	ctx              context.Context
+	engine           *netdiag.Engine
+	mu               sync.RWMutex
+	lastReport       *netdiag.DiagnosticReport
+	pendingFix       *netdiag.RepairPlan
+	installingUpdate bool
 }
 
 // NewApp creates a new App application struct.
@@ -59,18 +61,22 @@ func (a *App) CheckForUpdate() (*updater.UpdateInfo, error) {
 }
 
 // InstallUpdate downloads and installs the latest release, then restarts NetMedic.
-func (a *App) InstallUpdate(downloadURL string) error {
-	if downloadURL == "" {
-		info, err := updater.CheckGitHubRelease(githubRepo, appVersion)
-		if err != nil {
-			return err
-		}
-		if !info.HasUpdate {
-			return fmt.Errorf("当前已是最新版本 v%s", info.CurrentVersion)
-		}
-		downloadURL = info.DownloadURL
+func (a *App) InstallUpdate() error {
+	a.mu.Lock()
+	if a.installingUpdate {
+		a.mu.Unlock()
+		return fmt.Errorf("正在安装更新")
 	}
-	if err := updater.InstallUpdate(downloadURL); err != nil {
+	a.installingUpdate = true
+	a.mu.Unlock()
+	info, err := updater.CheckGitHubRelease(githubRepo, appVersion)
+	if err == nil {
+		err = updater.InstallUpdate(info)
+	}
+	if err != nil {
+		a.mu.Lock()
+		a.installingUpdate = false
+		a.mu.Unlock()
 		return err
 	}
 	go func() {
@@ -101,8 +107,26 @@ func (a *App) RunDiagnosis() *netdiag.DiagnosticReport {
 }
 
 // ExecuteFix runs a single repair action by FixID.
+func (a *App) PrepareFix(fixID string) (string, error) {
+	plan, err := a.engine.PrepareFix(fixID)
+	if err != nil {
+		return "", err
+	}
+	a.mu.Lock()
+	a.pendingFix = plan
+	a.mu.Unlock()
+	return plan.Preview, nil
+}
+
 func (a *App) ExecuteFix(fixID string) *netdiag.FixResult {
-	return a.engine.ExecuteFix(fixID)
+	a.mu.Lock()
+	plan := a.pendingFix
+	a.pendingFix = nil
+	a.mu.Unlock()
+	if plan == nil || plan.FixID != fixID {
+		return &netdiag.FixResult{FixID: fixID, Message: "请先预览并确认修复"}
+	}
+	return a.engine.ExecuteConfirmedFix(plan)
 }
 
 // FixAllSafe runs all safe automatic repairs based on the latest scan.
@@ -122,7 +146,7 @@ func (a *App) GetReportMarkdown() string {
 }
 
 // ExportReport opens a native Save File dialog and writes the Markdown report.
-func (a *App) ExportReport() (string, error) {
+func (a *App) ExportReport(includeRaw bool) (string, error) {
 	a.mu.RLock()
 	rep := a.lastReport
 	a.mu.RUnlock()
@@ -146,8 +170,8 @@ func (a *App) ExportReport() (string, error) {
 		return "", nil // User cancelled
 	}
 
-	content := netdiag.FormatReportMarkdown(rep)
-	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+	content := netdiag.FormatReportMarkdown(rep, includeRaw)
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 		return "", err
 	}
 	return path, nil

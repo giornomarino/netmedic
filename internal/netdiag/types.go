@@ -31,6 +31,7 @@ type CheckItem struct {
 	Summary       string   `json:"summary"`
 	Detail        string   `json:"detail"`
 	Suggestion    string   `json:"suggestion,omitempty"`
+	AutoFixable   bool     `json:"autoFixable,omitempty"`
 	Fixable       bool     `json:"fixable"`
 	FixID         string   `json:"fixId,omitempty"`
 	FixLabel      string   `json:"fixLabel,omitempty"`
@@ -49,24 +50,25 @@ type SummaryStats struct {
 
 // DiagnosticReport is the full output of a diagnostic scan.
 type DiagnosticReport struct {
-	Timestamp     time.Time          `json:"timestamp"`
-	OS            string             `json:"os"`
-	Arch          string             `json:"arch"`
-	Hostname      string             `json:"hostname"`
-	IsAdmin       bool               `json:"isAdmin"`
-	HealthScore   int                `json:"healthScore"`
-	Conclusion    string             `json:"conclusion"`
-	Stats         SummaryStats       `json:"stats"`
-	Items         []CheckItem        `json:"items"`
-	Proxy         *ProxyState        `json:"proxy"`
-	AdapterRoute  *AdapterRouteState `json:"adapterRoute"`
-	DNS           *DNSState          `json:"dns"`
-	Connectivity  *ConnectivityState `json:"connectivity"`
-	RawSnapshots  map[string]string  `json:"rawSnapshots"`
+	Timestamp    time.Time          `json:"timestamp"`
+	OS           string             `json:"os"`
+	Arch         string             `json:"arch"`
+	Hostname     string             `json:"hostname"`
+	IsAdmin      bool               `json:"isAdmin"`
+	HealthScore  int                `json:"healthScore"`
+	Conclusion   string             `json:"conclusion"`
+	Stats        SummaryStats       `json:"stats"`
+	Items        []CheckItem        `json:"items"`
+	Proxy        *ProxyState        `json:"proxy"`
+	AdapterRoute *AdapterRouteState `json:"adapterRoute"`
+	DNS          *DNSState          `json:"dns"`
+	Connectivity *ConnectivityState `json:"connectivity"`
+	RawSnapshots map[string]string  `json:"rawSnapshots"`
 }
 
 // FixResult describes the outcome of executing a repair action.
 type FixResult struct {
+	BackupPath    string `json:"backupPath,omitempty"`
 	FixID         string `json:"fixId"`
 	Title         string `json:"title"`
 	Success       bool   `json:"success"`
@@ -84,16 +86,17 @@ type ProxyEndpoint struct {
 	Port     int    `json:"port"`
 	Enabled  bool   `json:"enabled"`
 	Alive    bool   `json:"alive"`
+	Refused  bool   `json:"-"`
 	ProbeErr string `json:"probeErr,omitempty"`
 }
 
 // ProxyState holds system and environment proxy configuration.
 type ProxyState struct {
-	Endpoints   []ProxyEndpoint   `json:"endpoints"`
-	PACUrls     []string          `json:"pacUrls"`
-	BypassList  []string          `json:"bypassList"`
-	EnvProxies  map[string]string `json:"envProxies"`
-	RawOutput   string            `json:"rawOutput"`
+	Endpoints  []ProxyEndpoint   `json:"endpoints"`
+	PACUrls    []string          `json:"pacUrls"`
+	BypassList []string          `json:"bypassList"`
+	EnvProxies map[string]string `json:"envProxies"`
+	RawOutput  string            `json:"rawOutput"`
 }
 
 // VirtualAdapter represents a detected TUN/TAP/VPN virtual interface.
@@ -129,16 +132,23 @@ type AdapterRouteState struct {
 }
 
 // DNSState holds system DNS servers and hosts file diagnostics.
+type DNSService struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Servers []string `json:"servers"`
+}
+
 type DNSState struct {
-	Servers            []string `json:"servers"`
-	SuspiciousServers  []string `json:"suspiciousServers"`
-	ResolveOK          bool     `json:"resolveOk"`
-	ResolveLatencyMs   int64    `json:"resolveLatencyMs"`
-	ResolveErr         string   `json:"resolveErr,omitempty"`
-	HostsPath          string   `json:"hostsPath"`
-	HostsCustomCount   int      `json:"hostsCustomCount"`
-	HostsWarnings      []string `json:"hostsWarnings"`
-	RawDNS             string   `json:"rawDns"`
+	Services          []DNSService `json:"services"`
+	Servers           []string     `json:"servers"`
+	SuspiciousServers []string     `json:"suspiciousServers"`
+	ResolveOK         bool         `json:"resolveOk"`
+	ResolveLatencyMs  int64        `json:"resolveLatencyMs"`
+	ResolveErr        string       `json:"resolveErr,omitempty"`
+	HostsPath         string       `json:"hostsPath"`
+	HostsCustomCount  int          `json:"hostsCustomCount"`
+	HostsWarnings     []string     `json:"hostsWarnings"`
+	RawDNS            string       `json:"rawDns"`
 }
 
 // ProbeResult represents a single network connectivity probe.
@@ -146,6 +156,7 @@ type ProbeResult struct {
 	Name      string `json:"name"`
 	Target    string `json:"target"`
 	Mode      string `json:"mode"` // "direct" or "proxy"
+	Kind      string `json:"kind"`
 	Success   bool   `json:"success"`
 	Status    int    `json:"status,omitempty"`
 	LatencyMs int64  `json:"latencyMs"`
@@ -154,6 +165,7 @@ type ProbeResult struct {
 
 // ConnectivityState holds direct vs proxy connectivity comparison results.
 type ConnectivityState struct {
+	DirectTCP      bool          `json:"directTcp"`
 	DirectOK       bool          `json:"directOk"`
 	ProxyTested    bool          `json:"proxyTested"`
 	ProxyOK        bool          `json:"proxyOk"`

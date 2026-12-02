@@ -17,6 +17,7 @@ type PlatformDriver interface {
 	IsAdmin() bool
 	GetSystemProxy() (*ProxyState, error)
 	ClearSystemProxy() (*FixResult, error)
+	DisableDeadProxy(ProxyEndpoint) error
 	GetAdaptersAndRoutes() (*AdapterRouteState, error)
 	FixRoutesAndAdapters(fixID string) (*FixResult, error)
 	GetDNSState() (*DNSState, error)

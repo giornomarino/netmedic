@@ -48,11 +48,33 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_LANGUAGE "English"
 
 Section "Install"
-  ; Close any running instance before replacing executable
-  nsExec::ExecToLog 'taskkill /F /IM "${APP_EXE}"'
-
+  ; Extract independently before replacing the installed executable.
   SetOutPath "$INSTDIR"
-  File "..\..\bin\${APP_EXE}"
+  ClearErrors
+  File /oname=NetMedic.next.exe "..\..\bin\${APP_EXE}"
+  IfErrors install_error
+  IfFileExists "$INSTDIR\NetMedic.previous.exe" install_error
+  IfFileExists "$INSTDIR\${APP_EXE}" 0 replace
+  nsExec::ExecToLog 'taskkill /F /IM "${APP_EXE}"'
+  Pop $0
+  ClearErrors
+  Rename "$INSTDIR\${APP_EXE}" "$INSTDIR\NetMedic.previous.exe"
+  IfErrors install_error
+
+  replace:
+  ClearErrors
+  Rename "$INSTDIR\NetMedic.next.exe" "$INSTDIR\${APP_EXE}"
+  IfErrors rollback
+  Delete "$INSTDIR\NetMedic.previous.exe"
+  Goto installed
+
+  rollback:
+  Rename "$INSTDIR\NetMedic.previous.exe" "$INSTDIR\${APP_EXE}"
+  install_error:
+  Delete "$INSTDIR\NetMedic.next.exe"
+  SetErrorLevel 1
+  Abort "Unable to install NetMedic. If NetMedic.previous.exe exists, it holds the previous installation."
+  installed:
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   ; Start Menu shortcuts

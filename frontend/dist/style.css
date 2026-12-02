@@ -731,3 +731,5 @@ body.is-macos .topbar { padding-left: 86px; }
   .overview-grid { grid-template-columns: 1fr; }
   .env-meta { display: none; }
 }
+
+#confirmMessage { white-space: pre-line; overflow-wrap: anywhere; max-height: 50vh; overflow-y: auto; }

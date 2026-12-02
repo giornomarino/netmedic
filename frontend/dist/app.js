@@ -223,10 +223,13 @@
     appendLog("开始下载并安装新版本…", "section");
     showToast("正在下载更新包，完成后将自动重启…");
     try {
-      const url = (latestUpdate && latestUpdate.downloadUrl) || "";
-      await api().InstallUpdate(url);
-      appendLog("更新包已就绪，正在重启 NetMedic…", "success");
-      showToast("更新完成，正在重启…", "success");
+      if (latestUpdate && !latestUpdate.canInstall && latestUpdate.releaseUrl) {
+        await api().OpenURL(latestUpdate.releaseUrl);
+        return;
+      }
+      await api().InstallUpdate();
+      appendLog("更新包已校验，正在重启 NetMedic…");
+      showToast("更新包已校验，正在重启…");
     } catch (err) {
       updateError = String(err || "自动更新失败");
       appendLog(`自动更新失败：${updateError}`, "error");
@@ -292,7 +295,7 @@
     $("scanTime").textContent = new Date(report.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
     $("btnFixAll").hidden = !(report.items || []).some(
-      (i) => i.fixable && (i.status === "error" || i.status === "warn") && i.fixId !== "reset_winsock"
+      (i) => i.autoFixable
     );
 
     renderItems();
@@ -530,14 +533,24 @@
   // ---------- Fixes ----------
   async function runSingleFix(fixID, label) {
     if (busy || !api()) return;
-    if (fixID === "reset_winsock") {
-      const ok = await confirmDialog("重置 Windows 网络栈？", "将重置 Winsock 与 TCP/IP 协议栈，完成后需要重启电脑才能生效。", "继续");
-      if (!ok) return;
+    setBusy(true, "读取待修复的配置…");
+    try {
+      const preview = await api().PrepareFix(fixID);
+      const ok = await confirmDialog(label || "确认修复", preview, "执行修复");
+      if (!ok) {
+        setBusy(false);
+        return;
+      }
+    } catch (err) {
+      showToast(String(err), "error");
+      setBusy(false);
+      return;
     }
     setBusy(true, "修复中…");
     appendLog(`执行修复：${label || fixID}`, "section");
     try {
       const res = await api().ExecuteFix(fixID);
+      if (res && res.backupPath) appendLog(`  修复前配置已保存：${res.backupPath}`);
       if (res && res.success) {
         appendLog(`  成功：${res.message}`, "success");
         showToast(res.message, "success");
@@ -564,6 +577,7 @@
         showToast("没有需要自动修复的项目");
       } else {
         results.forEach((r) => appendLog(`  ${r.success ? "成功" : "失败"}：${r.title || r.fixId} · ${r.message}`, r.success ? "success" : "error"));
+        results.filter((r) => r.backupPath).forEach((r) => appendLog(`  修复前配置已保存：${r.backupPath}`));
         const okCount = results.filter((r) => r.success).length;
         showToast(`已完成 ${okCount}/${results.length} 项修复`, okCount > 0 ? "success" : "error");
       }
@@ -593,7 +607,7 @@
   $("btnExportReport").addEventListener("click", async () => {
     if (!api()) return;
     try {
-      const path = await api().ExportReport();
+      const path = await api().ExportReport($("includeRawReport").checked);
       if (path) {
         appendLog(`导出诊断报告：${path}`, "success");
         showToast("报告已保存", "success");

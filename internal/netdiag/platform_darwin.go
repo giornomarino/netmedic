@@ -102,9 +102,10 @@ func (d *darwinDriver) GetSystemProxy() (*ProxyState, error) {
 				continue
 			}
 			if ep, active := parseNetworksetupProxy(svc, c.proto, out); active {
-				alive, _, probeErr := probeTCP(ep.Host, ep.Port, 1500*time.Millisecond)
+				alive, _, probeErr, refused := probeTCP(ep.Host, ep.Port, 1500*time.Millisecond)
 				ep.Alive = alive
 				ep.ProbeErr = probeErr
+				ep.Refused = refused
 				state.Endpoints = append(state.Endpoints, ep)
 			}
 		}
@@ -145,6 +146,15 @@ func (d *darwinDriver) GetSystemProxy() (*ProxyState, error) {
 
 	state.RawOutput = rawBuilder.String()
 	return state, nil
+}
+
+func (d *darwinDriver) DisableDeadProxy(ep ProxyEndpoint) error {
+	flag := map[string]string{"HTTP": "-setwebproxystate", "HTTPS": "-setsecurewebproxystate", "SOCKS": "-setsocksfirewallproxystate"}[ep.Protocol]
+	if flag == "" {
+		return fmt.Errorf("不支持自动禁用此代理协议：%s", ep.Protocol)
+	}
+	_, err := runCmd(5*time.Second, "networksetup", flag, ep.Service, "off")
+	return err
 }
 
 func (d *darwinDriver) ClearSystemProxy() (*FixResult, error) {
@@ -324,47 +334,58 @@ func (d *darwinDriver) GetAdaptersAndRoutes() (*AdapterRouteState, error) {
 }
 
 func (d *darwinDriver) FixRoutesAndAdapters(fixID string) (*FixResult, error) {
-	// Clean up lingering TUN/Fake-IP routes (ignore errors for routes that don't exist)
-	cmds := []string{
-		"route -n delete -net 198.18.0.0/15 2>/dev/null || true",
-		"route -n delete -net 0.0.0.0/1 2>/dev/null || true",
-		"route -n delete -net 128.0.0.0/1 2>/dev/null || true",
+	state, err := d.GetAdaptersAndRoutes()
+	if err != nil {
+		return nil, err
 	}
-	// If default route is stuck on a utun interface, remove only that utun default route
-	if ar, err := d.GetAdaptersAndRoutes(); err == nil {
-		for _, r := range ar.DefaultRoutes {
-			if strings.HasPrefix(r.Interface, "utun") {
-				cmds = append(cmds, fmt.Sprintf("route -n delete default -ifscope %s 2>/dev/null || route -n delete default -interface %s 2>/dev/null || true", r.Interface, r.Interface))
-			}
+	result := &FixResult{FixID: fixID, Title: "清理已确认的虚拟路由"}
+	if len(state.ActiveProxyProcesses) != 0 {
+		result.Message = "仍检测到活动代理进程，路由未修改"
+		return result, nil
+	}
+	var targets []RouteEntry
+	for _, route := range state.AnomalousRoutes {
+		if isRouteRepairTarget(route) {
+			targets = append(targets, route)
 		}
 	}
-
-	script := strings.Join(cmds, "; ")
-	var err error
-	var out string
-	if d.IsAdmin() {
-		out, err = runCmd(10*time.Second, "sh", "-c", script)
-	} else {
-		err = runDarwinAdminShell(script)
+	if len(targets) == 0 {
+		result.Message = "没有可定位到具体虚拟接口的路由"
+		return result, nil
 	}
+	var outcomes []string
+	for _, route := range targets {
+		kind := "-net"
+		if route.Destination == "default" {
+			kind = "-host"
+		}
+		args := []string{"-n", "delete", kind, route.Destination, "-ifscope", route.Interface}
+		if route.Destination == "default" {
+			args = []string{"-n", "delete", "default", "-ifscope", route.Interface}
+		}
+		var commandErr error
+		if d.IsAdmin() {
+			_, commandErr = runCmd(5*time.Second, "route", args...)
+		} else {
+			commandErr = runDarwinAdminShell("/sbin/route " + strings.Join(args, " "))
+		}
+		if commandErr != nil {
+			outcomes = append(outcomes, fmt.Sprintf("%s (%s): %v", route.Destination, route.Interface, commandErr))
+		}
+	}
+	after, err := d.GetAdaptersAndRoutes()
 	if err != nil {
-		return &FixResult{
-			FixID:         fixID,
-			Title:         "清理异常虚拟路由",
-			Success:       false,
-			RequiresAdmin: true,
-			Message:       fmt.Sprintf("清理路由失败（需要管理员授权）: %v", err),
-			Output:        out,
-		}, nil
+		return result, err
 	}
+	result.Success = !routesRemain(after, targets)
+	result.Message = "已重新检查目标路由"
+	result.Output = strings.Join(outcomes, "\n")
+	return result, nil
+}
 
-	return &FixResult{
-		FixID:   fixID,
-		Title:   "清理异常虚拟路由",
-		Success: true,
-		Message: "已清理残留的 TUN / Fake-IP 异常路由（198.18.0.0/15、0.0.0.0/1、128.0.0.0/1）",
-		Output:  out,
-	}, nil
+func isRouteRepairTarget(route RouteEntry) bool {
+	return regexp.MustCompile(`^(utun|tun|tap|ppp)[0-9]+$`).MatchString(route.Interface) &&
+		regexp.MustCompile(`^(default|[0-9.]+(/[0-9]+)?)$`).MatchString(route.Destination)
 }
 
 func (d *darwinDriver) GetDNSState() (*DNSState, error) {
@@ -372,7 +393,27 @@ func (d *darwinDriver) GetDNSState() (*DNSState, error) {
 		HostsPath: d.HostsFilePath(),
 	}
 
-	dnsOut, _ := runCmd(5*time.Second, "scutil", "--dns")
+	dnsOut, err := runCmd(5*time.Second, "scutil", "--dns")
+	if err != nil {
+		return state, err
+	}
+	services, err := d.listActiveNetworkServices()
+	if err != nil {
+		return state, err
+	}
+	for _, service := range services {
+		out, err := runCmd(5*time.Second, "networksetup", "-getdnsservers", service)
+		if err != nil {
+			return state, err
+		}
+		item := DNSService{ID: service, Name: service}
+		for _, server := range strings.Fields(out) {
+			if net.ParseIP(server) != nil {
+				item.Servers = append(item.Servers, server)
+			}
+		}
+		state.Services = append(state.Services, item)
+	}
 	state.RawDNS = dnsOut
 
 	seen := map[string]bool{}
@@ -403,36 +444,36 @@ func (d *darwinDriver) GetDNSState() (*DNSState, error) {
 func (d *darwinDriver) FixDNSAndStack(fixID string) (*FixResult, error) {
 	switch fixID {
 	case "reset_dns":
-		services, err := d.listActiveNetworkServices()
+		state, err := d.GetDNSState()
 		if err != nil {
-			return &FixResult{FixID: fixID, Title: "重置 DNS 为自动获取", Success: false, Message: err.Error()}, err
+			return nil, err
 		}
-		var parts []string
-		for _, svc := range services {
-			if _, err := runCmd(5*time.Second, "networksetup", "-setdnsservers", svc, "Empty"); err != nil {
-				esc := strings.ReplaceAll(svc, "'", "'\\''")
-				parts = append(parts, fmt.Sprintf("networksetup -setdnsservers '%s' Empty", esc))
+		targets := suspiciousDNSSettings(state)
+		result := &FixResult{FixID: fixID, Title: "重置选定网络服务的 DNS"}
+		if len(targets) == 0 {
+			result.Message = "没有可定位的异常手动 DNS"
+			return result, nil
+		}
+		var failed []string
+		for _, svc := range targets {
+			if _, err := runCmd(5*time.Second, "networksetup", "-setdnsservers", svc.ID, "Empty"); err != nil {
+				esc := strings.ReplaceAll(svc.ID, "'", "'\\''")
+				failed = append(failed, fmt.Sprintf("/usr/sbin/networksetup -setdnsservers '%s' Empty", esc))
 			}
 		}
-		if len(parts) > 0 {
-			if err := runDarwinAdminShell(strings.Join(parts, " && ")); err != nil {
-				return &FixResult{
-					FixID:         fixID,
-					Title:         "重置 DNS 为自动获取",
-					Success:       false,
-					RequiresAdmin: true,
-					Message:       fmt.Sprintf("重置 DNS 需要管理员授权: %v", err),
-				}, nil
+		if len(failed) > 0 {
+			if err := runDarwinAdminShell(strings.Join(failed, " && ")); err != nil {
+				result.Output = err.Error()
 			}
 		}
-		// Also flush cache
 		_, _ = runCmd(5*time.Second, "dscacheutil", "-flushcache")
-		return &FixResult{
-			FixID:   fixID,
-			Title:   "重置 DNS 为自动获取",
-			Success: true,
-			Message: fmt.Sprintf("已将 %d 个网络服务的 DNS 重置为自动获取（DHCP）并刷新缓存", len(services)),
-		}, nil
+		after, err := d.GetDNSState()
+		if err != nil {
+			return result, err
+		}
+		result.Success = dnsTargetsReset(after, targets)
+		result.Message = "已重新读取目标网络服务的 DNS"
+		return result, nil
 
 	case "flush_dns":
 		script := "dscacheutil -flushcache; killall -HUP mDNSResponder 2>/dev/null || true"

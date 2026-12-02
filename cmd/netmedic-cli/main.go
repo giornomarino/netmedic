@@ -9,8 +9,9 @@ import (
 )
 
 func main() {
-	autoFix := flag.Bool("fix", false, "自动执行所有安全修复项（关闭失效代理、清理异常路由、重置异常 DNS）")
+	autoFix := flag.Bool("fix", false, "自动禁用已确认停止监听的本机系统代理")
 	outFile := flag.String("export", "", "将诊断报告导出到指定 Markdown 文件")
+	includeRaw := flag.Bool("include-raw", false, "附带原始网络快照")
 	flag.Parse()
 
 	eng := netdiag.NewEngine()
@@ -18,10 +19,10 @@ func main() {
 	report := eng.RunDiagnosis()
 
 	fmt.Println()
-	fmt.Println(netdiag.FormatReportMarkdown(report))
+	fmt.Println(netdiag.FormatReportMarkdown(report, *includeRaw))
 
 	if *outFile != "" {
-		if err := os.WriteFile(*outFile, []byte(netdiag.FormatReportMarkdown(report)), 0644); err != nil {
+		if err := os.WriteFile(*outFile, []byte(netdiag.FormatReportMarkdown(report, *includeRaw)), 0600); err != nil {
 			fmt.Fprintf(os.Stderr, "导出报告失败: %v\n", err)
 			os.Exit(1)
 		}

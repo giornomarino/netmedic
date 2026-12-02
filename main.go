@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"log"
+
+	"netmedic/internal/updater"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -28,6 +31,7 @@ func main() {
 		},
 		BackgroundColour: &options.RGBA{R: 245, G: 245, B: 247, A: 1},
 		OnStartup:        app.startup,
+		OnDomReady:       func(context.Context) { updater.MarkStarted() },
 		Bind: []interface{}{
 			app,
 		},

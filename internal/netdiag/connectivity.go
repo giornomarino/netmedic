@@ -2,25 +2,30 @@ package netdiag
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
 // probeTCP tests if a TCP host:port is accepting connections.
-func probeTCP(host string, port int, timeout time.Duration) (bool, int64, string) {
+func probeTCP(host string, port int, timeout time.Duration) (bool, int64, string, bool) {
 	addr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
 	start := time.Now()
 	conn, err := net.DialTimeout("tcp", addr, timeout)
 	latency := time.Since(start).Milliseconds()
 	if err != nil {
-		return false, latency, err.Error()
+		return false, latency, err.Error(), errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.Errno(10061))
 	}
 	_ = conn.Close()
-	return true, latency, ""
+	return true, latency, "", false
 }
 
 // probeDNS checks whether system DNS resolution works properly.
@@ -62,8 +67,9 @@ func runConnectivityProbes(proxyState *ProxyState) *ConnectivityState {
 		TLSHandshakeTimeout: 3 * time.Second,
 	}
 	directClient := &http.Client{
-		Transport: directTransport,
-		Timeout:   4 * time.Second,
+		Transport:     directTransport,
+		CheckRedirect: stopRedirect,
+		Timeout:       4 * time.Second,
 	}
 
 	type httpTarget struct {
@@ -83,12 +89,13 @@ func runConnectivityProbes(proxyState *ProxyState) *ConnectivityState {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		ok, ms, errMsg := probeTCP("223.5.5.5", 53, 2500*time.Millisecond)
+		ok, ms, errMsg, _ := probeTCP("223.5.5.5", 53, 2500*time.Millisecond)
 		mu.Lock()
 		state.Probes = append(state.Probes, ProbeResult{
 			Name:      "底层网络直连 (223.5.5.5:53 TCP)",
 			Target:    "223.5.5.5:53",
 			Mode:      "direct",
+			Kind:      "tcp",
 			Success:   ok,
 			LatencyMs: ms,
 			Error:     errMsg,
@@ -114,7 +121,7 @@ func runConnectivityProbes(proxyState *ProxyState) *ConnectivityState {
 	if proxyState != nil {
 		for _, ep := range proxyState.Endpoints {
 			if ep.Enabled && ep.Host != "" && ep.Port > 0 && (ep.Protocol == "HTTP" || ep.Protocol == "HTTPS") {
-				proxyURLStr = fmt.Sprintf("http://%s:%d", ep.Host, ep.Port)
+				proxyURLStr = (&url.URL{Scheme: "http", Host: net.JoinHostPort(strings.Trim(ep.Host, "[]"), strconv.Itoa(ep.Port))}).String()
 				break
 			}
 		}
@@ -132,8 +139,9 @@ func runConnectivityProbes(proxyState *ProxyState) *ConnectivityState {
 				TLSHandshakeTimeout: 3 * time.Second,
 			}
 			proxyClient := &http.Client{
-				Transport: proxyTransport,
-				Timeout:   4 * time.Second,
+				Transport:     proxyTransport,
+				CheckRedirect: stopRedirect,
+				Timeout:       4 * time.Second,
 			}
 			wg.Add(1)
 			go func() {
@@ -150,20 +158,28 @@ func runConnectivityProbes(proxyState *ProxyState) *ConnectivityState {
 	wg.Wait()
 
 	for _, p := range state.Probes {
-		if p.Mode == "direct" && p.Success {
+		if p.Mode != "direct" || !p.Success {
+			continue
+		}
+		if p.Kind == "tcp" {
+			state.DirectTCP = true
+		} else if p.Kind == "http" {
 			state.DirectOK = true
-			break
 		}
 	}
 
 	return state
 }
 
+func stopRedirect(_ *http.Request, _ []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
 func doHTTPProbe(client *http.Client, name, targetURL, mode string) ProbeResult {
 	start := time.Now()
 	req, err := http.NewRequest(http.MethodGet, targetURL, nil)
 	if err != nil {
-		return ProbeResult{Name: name, Target: targetURL, Mode: mode, Error: err.Error()}
+		return ProbeResult{Name: name, Target: targetURL, Mode: mode, Kind: "http", Error: err.Error()}
 	}
 	req.Header.Set("User-Agent", "NetMedic/1.0")
 
@@ -174,6 +190,7 @@ func doHTTPProbe(client *http.Client, name, targetURL, mode string) ProbeResult 
 			Name:      name,
 			Target:    targetURL,
 			Mode:      mode,
+			Kind:      "http",
 			Success:   false,
 			LatencyMs: latency,
 			Error:     err.Error(),
@@ -181,7 +198,13 @@ func doHTTPProbe(client *http.Client, name, targetURL, mode string) ProbeResult 
 	}
 	defer resp.Body.Close()
 
-	ok := resp.StatusCode >= 200 && resp.StatusCode < 400
+	ok := resp.StatusCode >= 200 && resp.StatusCode < 300
+	if strings.HasSuffix(req.URL.Path, "/generate_204") {
+		ok = resp.StatusCode == http.StatusNoContent
+	} else if req.URL.Hostname() == "captive.apple.com" {
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		ok = resp.StatusCode == http.StatusOK && err == nil && strings.Contains(string(body), "<BODY>Success</BODY>")
+	}
 	errMsg := ""
 	if !ok {
 		errMsg = fmt.Sprintf("HTTP 状态码异常: %d", resp.StatusCode)
@@ -190,6 +213,7 @@ func doHTTPProbe(client *http.Client, name, targetURL, mode string) ProbeResult 
 		Name:      name,
 		Target:    targetURL,
 		Mode:      mode,
+		Kind:      "http",
 		Success:   ok,
 		Status:    resp.StatusCode,
 		LatencyMs: latency,
